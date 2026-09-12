@@ -2,9 +2,11 @@ package it.lycoris.automate;
 
 import com.google.common.base.Preconditions;
 import com.mojang.brigadier.CommandDispatcher;
+import it.lycoris.automate.commands.AScriptCommand;
 import it.lycoris.automate.commands.NpcCommand;
 import it.lycoris.automate.data.NpcSavedData;
 import it.lycoris.automate.npc.Npc;
+import it.lycoris.automate.script.ScriptManager;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
@@ -23,6 +25,7 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,7 +40,10 @@ public class Automate implements ModInitializer {
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, ctx, _) -> registerCommands(dispatcher, ctx));
 
-        ServerLifecycleEvents.SERVER_STARTING.register(server -> Automate.server = server);
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> {
+            Automate.server = server;
+            ScriptManager.init();
+        });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(_ -> saveActiveNpcs());
         ServerLifecycleEvents.BEFORE_SAVE.register((_, _, _) -> saveActiveNpcs());
@@ -55,6 +61,8 @@ public class Automate implements ModInitializer {
                 }
             });
         });
+
+        ServerTickEvents.END_SERVER_TICK.register(_ -> ScriptManager.onServerTick());
 
         ServerTickEvents.END_LEVEL_TICK.register(level -> ACTIVE_NPCS.values().forEach(npc -> {
             if (npc.level() != level) return;
@@ -86,6 +94,10 @@ public class Automate implements ModInitializer {
         ACTIVE_NPCS.put(npc.getUUID(), npc);
     }
 
+    public static Collection<Npc> getNpcs() {
+        return ACTIVE_NPCS.values();
+    }
+
     public static @Nullable Npc getNpc(UUID uuid) {
         return ACTIVE_NPCS.get(uuid);
     }
@@ -100,6 +112,7 @@ public class Automate implements ModInitializer {
 
     private void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext ctx) {
         NpcCommand.register(dispatcher, ctx);
+        AScriptCommand.register(dispatcher, ctx);
     }
 
     private void saveActiveNpcs() {

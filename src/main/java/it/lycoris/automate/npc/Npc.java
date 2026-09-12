@@ -221,6 +221,10 @@ public class Npc {
         this.entity = entity;
     }
 
+    public String getId() {
+        return this.data.id();
+    }
+
     public UUID getUUID() {
         return this.entity.getUUID();
     }

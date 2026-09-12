@@ -45,7 +45,7 @@ public class NpcCommand {
     private static final SimpleCommandExceptionType ERROR_CREATE_DUPLICATE_UUID = new SimpleCommandExceptionType(Component.translatable("commands.summon.failed.uuid"));
     private static final SimpleCommandExceptionType ERROR_CREATE_INVALID_POSITION = new SimpleCommandExceptionType(Component.translatable("commands.npc.create.invalidPosition"));
 
-    public static final SuggestionProvider<CommandSourceStack> SUGGEST_NPCS = (context, builder) ->
+    public static final SuggestionProvider<CommandSourceStack> SUGGEST_NPCS = (_, builder) ->
             SharedSuggestionProvider.suggest(NpcSavedData.get().getNpcs().keySet(), builder);
 
     public static void register(final CommandDispatcher<CommandSourceStack> dispatcher, final CommandBuildContext context) {

@@ -4,5 +4,15 @@
   "commands.npc.create.duplicate": "An npc with the id '%s' already exists",
   "commands.npc.create.failed": "Unable to summon npc",
   "commands.npc.create.invalidPosition": "Invalid position for npc summon",
-  "commands.npc.remove.success": "Succesfully removed npc: %s"
+  "commands.npc.remove.success": "Successfully removed npc: %s",
+
+  "commands.ascript.notLoaded": "Script '%s' is not currently loaded",
+  "commands.ascript.load.all.success": "Successfully loaded %d scripts",
+  "commands.ascript.load.single.success": "Script %s loaded successfully",
+  "commands.ascript.load.single.failed": "Failed to load script '%s'. Check console for errors",
+  "commands.ascript.unload.all.success": "Successfully unloaded %d scripts",
+  "commands.ascript.unload.single.success": "Script '%s' unloaded successfully",
+  "commands.ascript.reload.all.success": "Successfully reloaded %d scripts",
+  "commands.ascript.reload.single.success": "Script '%s' reloaded successfully",
+  "commands.ascript.reload.single.failed": "Failed to reload script '%s'. Check console for errors"
 }
