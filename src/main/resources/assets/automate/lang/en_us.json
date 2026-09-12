@@ -1,0 +1,8 @@
+{
+  "commands.npc.npcNotFound": "Npc with id '%s' not found",
+  "commands.npc.create.success": "Successfully summoned npc: %s",
+  "commands.npc.create.duplicate": "An npc with the id '%s' already exists",
+  "commands.npc.create.failed": "Unable to summon npc",
+  "commands.npc.create.invalidPosition": "Invalid position for npc summon",
+  "commands.npc.remove.success": "Succesfully removed npc: %s"
+}

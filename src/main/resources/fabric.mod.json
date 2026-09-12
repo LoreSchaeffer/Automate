@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "automate",
+  "version": "${version}",
+  "name": "AutoMate",
+  "description": "",
+  "authors": [],
+  "contact": {},
+  "license": "MIT",
+  "icon": "assets/automate/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "it.lycoris.automate.Automate"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*",
+    "minecraft": "${minecraft_version}"
+  }
+}

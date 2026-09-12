@@ -1,0 +1,799 @@
+package it.lycoris.automate.npc;
+
+import com.google.common.base.Preconditions;
+import it.lycoris.automate.Automate;
+import it.lycoris.automate.data.NpcData;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
+import net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffectUtil;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.*;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.decoration.Mannequin;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+public class Npc {
+    private final NpcData data;
+    private Mannequin entity;
+
+    private final NpcInventory inventory;
+
+    private boolean canPickupItems = true;
+    private boolean isCreative = false;
+    private BlockPos respawnPos;
+    private boolean showDeathMessage = true;
+
+    private int foodLevel = 20;
+    private float saturationLevel = 5.0f;
+    private float exhaustionLevel = 0.0f;
+    private int foodTickTimer = 0;
+
+    private BlockPos miningPos = null;
+    private float miningProgress = 0.0f;
+    private int lastMiningStage = -1;
+
+    private boolean inputForward = false;
+    private boolean inputBackward = false;
+    private boolean inputLeft = false;
+    private boolean inputRight = false;
+    private boolean isJumping = false;
+    private boolean isSneaking = false;
+    private boolean isSprinting = false;
+
+    // TODO Eat animation
+    // TODO Npc should chunkload like players
+
+    public Npc(@NotNull NpcData data, @NotNull Mannequin entity) {
+        Preconditions.checkNotNull(data, "data");
+        Preconditions.checkNotNull(entity, "entity");
+
+        this.data = data;
+        this.entity = entity;
+        this.inventory = new NpcInventory(this);
+
+        this.load(data.data());
+    }
+
+    public static void initEntityStats(Mannequin entity) {
+        if (entity.getAttribute(Attributes.MOVEMENT_SPEED) != null) Objects.requireNonNull(entity.getAttribute(Attributes.MOVEMENT_SPEED)).setBaseValue(0.1);
+        if (entity.getAttribute(Attributes.ATTACK_DAMAGE) != null) Objects.requireNonNull(entity.getAttribute(Attributes.ATTACK_DAMAGE)).setBaseValue(1.0);
+        if (entity.getAttribute(Attributes.ATTACK_SPEED) != null) Objects.requireNonNull(entity.getAttribute(Attributes.ATTACK_SPEED)).setBaseValue(4.0);
+        if (entity.getAttribute(Attributes.BLOCK_INTERACTION_RANGE) != null) Objects.requireNonNull(entity.getAttribute(Attributes.BLOCK_INTERACTION_RANGE)).setBaseValue(4.5);
+        if (entity.getAttribute(Attributes.ENTITY_INTERACTION_RANGE) != null) Objects.requireNonNull(entity.getAttribute(Attributes.ENTITY_INTERACTION_RANGE)).setBaseValue(3.0);
+        entity.setHealth(entity.getMaxHealth());
+    }
+
+    /* ==== SYSTEMS ==== */
+
+    public void tick() {
+        if (this.entity.isDeadOrDying()) {
+            if (this.entity.deathTime >= 19) respawn();
+            return;
+        }
+
+        if (this.entity.isRemoved()) return;
+
+        this.inventory.tick();
+        this.tickFood();
+        this.tickPickup();
+        this.tickMining();
+        this.tickMovement();
+    }
+
+    public void respawn() {
+        ServerLevel level = level();
+
+        this.entity.remove(Entity.RemovalReason.DISCARDED);
+        this.foodLevel = 20;
+        this.exhaustionLevel = 0.0f;
+        this.saturationLevel = 5.0f;
+        this.miningPos = null;
+        this.miningProgress = 0.0f;
+        this.lastMiningStage = -1;
+
+        BlockPos spawn = this.respawnPos != null ? this.respawnPos : this.data.pos();
+
+        CompoundTag tag = new CompoundTag();
+        tag.putString("id", BuiltInRegistries.ENTITY_TYPE.getKey(this.entity.getType()).toString());
+        tag.putBoolean("CustomNameVisible", true);
+        tag.putBoolean("hide_description", true);
+        if (this.entity.getCustomName() != null) tag.putString("profile", this.entity.getCustomName().getString());
+
+        Entity newEntity = EntityType.loadEntityRecursive(
+                tag,
+                level,
+                new EntitySpawnRequest(EntitySpawnReason.COMMAND, false),
+                e -> {
+                    e.setUUID(this.data.uuid());
+                    e.snapTo(spawn.getX() + 0.5, spawn.getY(), spawn.getZ() + 0.5, this.entity.getYRot(), this.entity.getXRot());
+                    if (this.entity.getCustomName() != null) e.setCustomName(this.entity.getCustomName());
+                    return e;
+                }
+        );
+
+        if (newEntity instanceof Mannequin newMannequin) {
+            Npc.initEntityStats(newMannequin);
+            level.tryAddFreshEntityWithPassengers(newMannequin);
+
+            this.entity = newMannequin;
+
+            for (int i = 0; i < this.inventory.getContainerSize(); i++) {
+                ItemStack stack = this.inventory.getItem(i);
+                if (!stack.isEmpty()) setInventoryItem(i, stack);
+            }
+            this.setSelectedSlot(this.inventory.getSelectedSlot());
+        }
+    }
+
+    @SuppressWarnings("resource")
+    private void broadcastDeathMessage() {
+        if (level().getGameRules().get(GameRules.SHOW_DEATH_MESSAGES) && this.showDeathMessage) Automate.broadcastSystemMessage(this.entity.getCombatTracker().getDeathMessage());
+    }
+
+    @SuppressWarnings("resource")
+    public void onDeath(DamageSource source) {
+        if (this.showDeathMessage && this.level().getGameRules().get(GameRules.SHOW_DEATH_MESSAGES)) {
+            Component deathMessage = source.getLocalizedDeathMessage(this.entity);
+            Automate.broadcastSystemMessage(deathMessage);
+        }
+    }
+
+    /* ==== DATA PERSISTENCE ==== */
+
+    @SuppressWarnings("resource")
+    public void save(CompoundTag tag) {
+        RegistryOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, level().registryAccess());
+        tag.put("Inventory", this.inventory.save(ops));
+        tag.putInt("foodLevel", this.foodLevel);
+        tag.putFloat("foodSaturationLevel", this.saturationLevel);
+        tag.putFloat("foodExhaustionLevel", this.exhaustionLevel);
+        tag.putBoolean("isCreative", this.isCreative);
+        if (this.respawnPos != null) tag.putLong("respawnPos", this.respawnPos.asLong());
+    }
+
+    @SuppressWarnings("resource")
+    public void load(CompoundTag tag) {
+        if (tag == null || tag.isEmpty()) return;
+
+        if (tag.contains("Inventory")) {
+            RegistryOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, level().registryAccess());
+            this.inventory.load(tag.getList("Inventory").orElse(null), ops);
+        }
+
+        this.foodLevel = tag.getInt("foodLevel").orElse(20);
+        this.saturationLevel = tag.getFloat("foodSaturationLevel").orElse(5.0f);
+        this.exhaustionLevel = tag.getFloat("foodExhaustionLevel").orElse(0.0f);
+        this.isCreative = tag.getBoolean("isCreative").orElse(false);
+        this.respawnPos = tag.getLong("respawnPos").map(BlockPos::of).orElse(this.data.pos());
+        this.entity.setInvisible(this.isCreative);
+    }
+
+    /* ==== COMMON GETTERS ==== */
+
+    public NpcData data() {
+        return this.data;
+    }
+
+    public LivingEntity entity() {
+        return this.entity;
+    }
+
+    public void setEntity(@NotNull Mannequin entity) {
+        Preconditions.checkNotNull(entity, "entity");
+        this.entity = entity;
+    }
+
+    public UUID getUUID() {
+        return this.entity.getUUID();
+    }
+
+    public ServerLevel level() {
+        return (ServerLevel) this.entity.level();
+    }
+
+    public Vec3 getPosition() {
+        return this.entity.position();
+    }
+
+    public double getX() {
+        return this.entity.getX();
+    }
+
+    public double getY() {
+        return this.entity.getY();
+    }
+
+    public double getZ() {
+        return this.entity.getZ();
+    }
+
+    public float getHealth() {
+        return this.entity.getHealth();
+    }
+
+    public void heal(float amount) {
+        this.entity.heal(amount);
+    }
+
+    public void setHealth(float amount) {
+        this.entity.setHealth(amount);
+    }
+
+    public void die(DamageSource source) {
+        this.entity.die(source);
+    }
+
+    public RandomSource getRandom() {
+        return this.entity.getRandom();
+    }
+
+    public boolean canPickupItems() {
+        return this.canPickupItems;
+    }
+
+    public void setCanPickupItems(boolean canPickupItems) {
+        this.canPickupItems = canPickupItems;
+    }
+
+    public boolean isCreative() {
+        return this.isCreative;
+    }
+
+    public void setCreative(boolean isCreative) {
+        this.isCreative = isCreative;
+        this.entity.setInvisible(isCreative);
+    }
+
+    public @Nullable BlockPos getRespawnPosition() {
+        return respawnPos;
+    }
+
+    public void setRespawnPosition(BlockPos respawnPos) {
+        this.respawnPos = respawnPos;
+    }
+
+    public boolean showDeathMessage() {
+        return this.showDeathMessage;
+    }
+
+    public void setShowDeathMessage(boolean showDeathMessage) {
+        this.showDeathMessage = showDeathMessage;
+    }
+
+    @SuppressWarnings("resource")
+    public boolean hurt(DamageSource source, float amount) {
+        if (this.isCreative) return false;
+        return this.entity.hurtServer(level(), source, amount);
+    }
+
+    public void teleportTo(double x, double y, double z) {
+        this.entity.teleportTo(x, y, z);
+    }
+
+    /* ==== INVENTORY & HANDS ==== */
+
+    @SuppressWarnings("resource")
+    private void tickPickup() {
+        if (this.entity.isRemoved() || !this.entity.isAlive() || !this.canPickupItems) return;
+
+        AABB pickupArea = this.entity.getBoundingBox().inflate(1.0, 0.5, 1.0);
+
+        List<ItemEntity> items = level().getEntitiesOfClass(ItemEntity.class, pickupArea, item -> !item.isRemoved() && !item.hasPickUpDelay());
+
+        for (ItemEntity itemEntity : items) {
+            ItemStack stack = itemEntity.getItem();
+            if (stack.isEmpty()) continue;
+
+            int originalCount = stack.getCount();
+
+            this.inventory.add(stack);
+
+            if (stack.getCount() != originalCount) {
+                level().playSound(
+                        null,
+                        this.entity.getX(),
+                        this.entity.getY(),
+                        this.entity.getZ(),
+                        net.minecraft.sounds.SoundEvents.ITEM_PICKUP,
+                        net.minecraft.sounds.SoundSource.PLAYERS,
+                        0.2f,
+                        ((this.entity.getRandom().nextFloat() - this.entity.getRandom().nextFloat()) * 0.7f + 1.0f) * 2.0f
+                );
+
+                if (level() instanceof ServerLevel serverLevel) {
+                    serverLevel.getChunkSource().sendToTrackingPlayers(
+                            this.entity,
+                            new ClientboundTakeItemEntityPacket(itemEntity.getId(), this.entity.getId(), originalCount - stack.getCount())
+                    );
+                }
+            }
+
+            if (stack.isEmpty()) itemEntity.discard();
+            else itemEntity.setItem(stack);
+        }
+    }
+
+    public NpcInventory getInventory() {
+        return this.inventory;
+    }
+
+    public void setInventoryItem(int slot, ItemStack stack) {
+        Preconditions.checkArgument(slot >= 0 && slot < this.inventory.getContainerSize(), "Invalid inventory slot: " + slot);
+        this.inventory.setItem(slot, stack);
+
+        if (slot == this.inventory.getSelectedSlot()) this.entity.setItemSlot(EquipmentSlot.MAINHAND, stack);
+    }
+
+    public void setSelectedSlot(int slot) {
+        this.inventory.setSelectedSlot(slot);
+        this.entity.setItemSlot(EquipmentSlot.MAINHAND, this.inventory.getSelectedItem());
+    }
+
+    public ItemStack getActiveItem() {
+        return this.inventory.getSelectedItem();
+    }
+
+    public HumanoidArm getMainArm() {
+        return this.entity.getMainArm();
+    }
+
+    public void setMainArm(HumanoidArm arm) {
+        this.entity.setMainArm(arm);
+    }
+
+    public ItemStack getItemInHand(InteractionHand hand) {
+        if (hand == InteractionHand.MAIN_HAND) return this.inventory.getSelectedItem();
+        else if (hand == InteractionHand.OFF_HAND) return this.inventory.getItem(NpcInventory.SLOT_OFFHAND);
+        return ItemStack.EMPTY;
+    }
+
+    public ItemStack getItemInMainHand() {
+        return getItemInHand(InteractionHand.MAIN_HAND);
+    }
+
+    public ItemStack getItemInOffHand() {
+        return getItemInHand(InteractionHand.OFF_HAND);
+    }
+
+    public void setItemInHand(InteractionHand hand, ItemStack stack) {
+        if (hand == InteractionHand.MAIN_HAND) setInventoryItem(this.inventory.getSelectedSlot(), stack);
+        else if (hand == InteractionHand.OFF_HAND) setInventoryItem(NpcInventory.SLOT_OFFHAND, stack);
+    }
+
+    public void setItemInMainHand(ItemStack stack) {
+        setItemInHand(InteractionHand.MAIN_HAND, stack);
+    }
+
+    public void setItemInOffHand(ItemStack stack) {
+        setItemInHand(InteractionHand.OFF_HAND, stack);
+    }
+
+    @SuppressWarnings("resource")
+    public @Nullable ItemEntity drop(ItemStack itemStack, boolean randomly, boolean thrownFromHand) {
+        if (itemStack.isEmpty()) return null;
+
+        double yHandPos = this.entity.getEyeY() - 0.3;
+        ItemEntity itemEntity = new ItemEntity(level(), this.entity.getX(), yHandPos, this.entity.getZ(), itemStack);
+        itemEntity.setPickUpDelay(40);
+
+        if (thrownFromHand) itemEntity.setThrower(this.entity);
+
+        if (randomly) {
+            float f = getRandom().nextFloat() * 0.5f;
+            float g = getRandom().nextFloat() * ((float) Math.PI * 2f);
+            itemEntity.setDeltaMovement((-Math.sin(g) * f), 0.2, (Math.cos(g) * f));
+        } else {
+            float sinX = Mth.sin(this.entity.getXRot() * ((float) Math.PI / 180f));
+            float cosX = Mth.cos(this.entity.getXRot() * ((float) Math.PI / 180f));
+            float sinY = Mth.sin(this.entity.getYRot() * ((float) Math.PI / 180f));
+            float cosY = Mth.cos(this.entity.getYRot() * ((float) Math.PI / 180f));
+
+            float randDir = getRandom().nextFloat() * ((float) Math.PI * 2f);
+            float randPow = 0.02f * getRandom().nextFloat();
+
+            itemEntity.setDeltaMovement(
+                    (double) (-sinY * cosX * 0.3f) + Math.cos(randDir) * randPow,
+                    (double) (-sinX * 0.3f + 0.1f + (getRandom().nextFloat() - getRandom().nextFloat()) * 0.1f),
+                    (double) (cosY * cosX * 0.3f) + Math.sin(randDir) * randPow
+            );
+        }
+
+        level().addFreshEntity(itemEntity);
+        return itemEntity;
+    }
+
+    /* ==== FOOD MECHANICS ==== */
+
+    private void tickFood() {
+        if (this.isCreative) return;
+
+        if (this.exhaustionLevel > 4.0f) {
+            this.exhaustionLevel -= 4.0f;
+            if (this.saturationLevel > 0.0f) this.saturationLevel = Math.max(this.saturationLevel - 1.0f, 0.0f);
+            else this.foodLevel = Math.max(this.foodLevel - 1, 0);
+        }
+
+        if (this.foodLevel >= 18 && this.entity.getHealth() > 0.0f && this.entity.getHealth() < this.entity.getMaxHealth()) {
+            ++this.foodTickTimer;
+
+            if (this.foodTickTimer >= 80) {
+                this.entity.heal(1.0f);
+                addExhaustion(6.0f);
+                this.foodTickTimer = 0;
+            }
+        } else if (this.foodLevel <= 0) {
+            ++this.foodTickTimer;
+
+            if (this.foodTickTimer >= 80) {
+                if (this.entity.getHealth() > 1.0f) this.entity.hurtServer(this.level(), this.entity.damageSources().starve(), 1.0f);
+                this.foodTickTimer = 0;
+            }
+        } else {
+            this.foodTickTimer = 0;
+        }
+    }
+
+    public void addExhaustion(float exhaustion) {
+        if (this.isCreative) return;
+
+        this.exhaustionLevel = Math.min(this.exhaustionLevel + exhaustion, 40.0f);
+    }
+
+    public void eat(int foodValue, float saturationModifier) {
+        this.foodLevel = Math.min(this.foodLevel + foodValue, 20);
+        this.saturationLevel = Math.min(this.saturationLevel + (float) foodValue * saturationModifier * 2.0f, (float) this.foodLevel);
+    }
+
+    /* ==== WORLD INTERACTION & MINING ==== */
+
+    @SuppressWarnings("resource")
+    private void tickMining() {
+        if (this.miningPos == null) return;
+
+        BlockState state = level().getBlockState(this.miningPos);
+        if (state.isAir()) {
+            stopMining();
+            return;
+        }
+
+        if (this.isCreative) {
+            this.miningProgress = 1.0f;
+        } else {
+            float destroySpeed = getDestroySpeed(state);
+            float hardness = state.getDestroySpeed(level(), this.miningPos);
+
+            float damage;
+            if (hardness == -1.0f) {
+                damage = 0.0f;
+            } else {
+                int multiplier = hasCorrectToolForDrops(state) ? 30 : 100;
+                damage = destroySpeed / hardness / (float) multiplier;
+            }
+
+            this.miningProgress += damage;
+        }
+
+        int stage = (int) (this.miningProgress * 10.0f);
+        if (stage != this.lastMiningStage) {
+            level().destroyBlockProgress(this.entity.getId(), this.miningPos, stage);
+            this.lastMiningStage = stage;
+            leftClick();
+        }
+
+        if (this.miningProgress >= 1.0f) {
+            boolean drop = hasCorrectToolForDrops(state);
+            ItemStack weapon = getActiveItem();
+
+            if (!this.isCreative && state.getDestroySpeed(level(), this.miningPos) != 0.0f && weapon.isDamageableItem()) weapon.hurtAndBreak(1, this.entity, EquipmentSlot.MAINHAND);
+
+            level().destroyBlock(this.miningPos, drop, this.entity);
+            addExhaustion(0.005f);
+            stopMining();
+        }
+    }
+
+    @SuppressWarnings("resource")
+    public HitResult rayTrace(double maxDistance, boolean includeFluids) {
+        Vec3 eyePos = entity.getEyePosition();
+        Vec3 lookVec = entity.getLookAngle();
+        Vec3 endPos = eyePos.add(lookVec.scale(maxDistance));
+
+        ClipContext ctx = new ClipContext(
+                eyePos,
+                endPos,
+                ClipContext.Block.OUTLINE,
+                includeFluids ? ClipContext.Fluid.ANY : ClipContext.Fluid.NONE,
+                this.entity
+        );
+
+        return level().clip(ctx);
+    }
+
+    public void leftClick() {
+        this.entity.swing(InteractionHand.MAIN_HAND, true);
+    }
+
+    public void rightClick() {
+        this.entity.swing(InteractionHand.MAIN_HAND, true);
+    }
+
+    public boolean hasCorrectToolForDrops(BlockState state) {
+        return !state.requiresCorrectToolForDrops() || getActiveItem().isCorrectToolForDrops(state);
+    }
+
+    public float getDestroySpeed(BlockState state) {
+        float speed = getActiveItem().getDestroySpeed(state);
+        if (speed > 1.0f) speed += (float) this.entity.getAttributeValue(Attributes.MINING_EFFICIENCY);
+        if (MobEffectUtil.hasDigSpeed(this.entity)) speed *= 1.0f + (MobEffectUtil.getDigSpeedAmplification(this.entity) + 1) * 0.2f;
+        if (this.entity.hasEffect(MobEffects.MINING_FATIGUE)) {
+            float scale = switch (Objects.requireNonNull(this.entity.getEffect(MobEffects.MINING_FATIGUE)).getAmplifier()) {
+                case 0 -> 0.3f;
+                case 1 -> 0.09f;
+                case 2 -> 0.0027f;
+                default -> 8.1E-4f;
+            };
+
+            speed *= scale;
+        }
+        speed *= (float) this.entity.getAttributeValue(Attributes.BLOCK_BREAK_SPEED);
+        if (entity.isEyeInFluid(FluidTags.WATER)) speed *= (float) this.entity.getAttributeValue(Attributes.SUBMERGED_MINING_SPEED);
+        if (!this.entity.onGround()) speed /= 5.0f;
+
+        return speed;
+    }
+
+    public void startMining(BlockPos pos) {
+        this.miningPos = pos;
+        this.miningProgress = 0.0f;
+        this.lastMiningStage = -1;
+    }
+
+    @SuppressWarnings("resource")
+    public void stopMining() {
+        if (this.miningPos != null) level().destroyBlockProgress(this.entity.getId(), this.miningPos, -1);
+        this.miningPos = null;
+        this.miningProgress = 0.0f;
+        this.lastMiningStage = -1;
+    }
+
+    @SuppressWarnings("resource")
+    public void breakBlockInstant(BlockPos pos) {
+        ServerLevel level = level();
+        BlockState state = level.getBlockState(pos);
+        leftClick();
+
+        boolean drop = hasCorrectToolForDrops(state);
+        ItemStack weapon = getActiveItem();
+        if (state.getDestroySpeed(level(), pos) != 0.0f && weapon.isDamageableItem()) weapon.hurtAndBreak(1, this.entity, EquipmentSlot.MAINHAND);
+
+        level.destroyBlock(pos, drop, this.entity);
+        addExhaustion(0.005f);
+    }
+
+    public InteractionResult interactWithBlock(BlockPos pos, Direction face) {
+        ItemStack heldItem = getActiveItem();
+        rightClick();
+
+        Vec3 hitVec = Vec3.atCenterOf(pos).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
+        BlockHitResult hitResult = new BlockHitResult(hitVec, face, pos, false);
+        UseOnContext ctx = new UseOnContext(level(), null, InteractionHand.MAIN_HAND, heldItem, hitResult);
+
+        return heldItem.useOn(ctx);
+    }
+
+    /* ==== COMBAT ==== */
+
+    @SuppressWarnings("resource")
+    public void attack(Entity target) {
+        if (!target.isAttackable() || target.skipAttackInteraction(this.entity)) return;
+
+        float baseDamage = (float) this.entity.getAttributeValue(Attributes.ATTACK_DAMAGE);
+        ItemStack weapon = getActiveItem();
+        DamageSource damageSource = level().damageSources().mobAttack(this.entity);
+
+        float magicBoost = EnchantmentHelper.modifyDamage(level(), weapon, target, damageSource, baseDamage) - baseDamage;
+
+        boolean isCritical = this.entity.fallDistance > 0.0f
+                && !this.entity.onGround()
+                && !this.entity.onClimbable()
+                && !this.entity.isInWater()
+                && !this.entity.hasEffect(MobEffects.BLINDNESS)
+                && !this.isSprinting;
+
+        if (isCritical) baseDamage *= 1.5f;
+
+        baseDamage += magicBoost;
+
+        boolean wasHurt = target.hurtServer(level(), damageSource, baseDamage);
+
+        if (wasHurt) {
+            float knockback = 0.4f;
+            knockback = EnchantmentHelper.modifyKnockback(level(), weapon, target, damageSource, knockback);
+
+            if (knockback > 0.0f) {
+                if (target instanceof LivingEntity livingTarget) {
+                    livingTarget.knockback(knockback, Mth.sin(this.entity.getYRot() * ((float) Math.PI / 180f)), -Mth.cos(this.entity.getYRot() * ((float) Math.PI / 180f)), damageSource, baseDamage, false);
+                } else {
+                    target.push(-Mth.sin(this.entity.getYRot() * ((float) Math.PI / 180f)) * knockback, 0.1, Mth.cos(this.entity.getYRot() * ((float) Math.PI / 180f)) * knockback);
+                }
+
+                this.entity.setDeltaMovement(this.entity.getDeltaMovement().multiply(0.6, 1.0, 0.6));
+                setInputs(this.inputForward, this.inputBackward, this.inputLeft, this.inputRight, this.isJumping, this.isSneaking, false);
+            }
+
+            if (target instanceof LivingEntity livingTarget) {
+                EnchantmentHelper.doPostAttackEffectsWithItemSource(level(), target, damageSource, weapon);
+                if (!this.isCreative) weapon.postHurtEnemy(livingTarget, this.entity);
+            }
+
+            addExhaustion(0.1f);
+
+            if (isCritical) {
+                level().getChunkSource().sendToTrackingPlayersAndSelf(this.entity, new ClientboundAnimatePacket(target, 4));
+                level().playSound(null, this.entity.getX(), this.entity.getY(), this.entity.getZ(), SoundEvents.PLAYER_ATTACK_CRIT, SoundSource.PLAYERS, 1.0f, 1.0f);
+            } else {
+                level().playSound(null, this.entity.getX(), this.entity.getY(), this.entity.getZ(), SoundEvents.PLAYER_ATTACK_STRONG, SoundSource.PLAYERS, 1.0f, 1.0f);
+            }
+        } else {
+            level().playSound(null, this.entity.getX(), this.entity.getY(), this.entity.getZ(), SoundEvents.PLAYER_ATTACK_NODAMAGE, SoundSource.PLAYERS, 1.0f, 1.0f);
+        }
+
+        leftClick();
+    }
+
+    /* ==== MOVEMENT & ORIENTATION ==== */
+
+    private void tickMovement() {
+        float leftIntent = this.inputLeft == this.inputRight ? 0.0f : (this.inputLeft ? 1.0f : -1.0f);
+        float forwardIntent = this.inputForward == this.inputBackward ? 0.0f : (this.inputForward ? 1.0f : -1.0f);
+
+        this.entity.xxa = leftIntent;
+        this.entity.zza = forwardIntent;
+
+        boolean inWater = this.entity.isInWater();
+        if (inWater && this.isSprinting) {
+            this.entity.setPose(Pose.SWIMMING);
+            this.entity.setSwimming(true);
+        } else if (this.isSneaking) {
+            this.entity.setPose(Pose.CROUCHING);
+            this.entity.setSwimming(false);
+            this.entity.setShiftKeyDown(true);
+        } else {
+            this.entity.setPose(Pose.STANDING);
+            this.entity.setSwimming(false);
+            this.entity.setShiftKeyDown(false);
+        }
+
+        this.entity.setSprinting(this.isSprinting && !this.isSneaking);
+
+        if (this.isJumping) {
+            if (this.entity.onGround()) {
+                this.entity.jumpFromGround();
+                addExhaustion(this.isSprinting ? 0.2f : 0.05f);
+            } else {
+                this.entity.setJumping(true);
+            }
+        } else {
+            this.entity.setJumping(false);
+        }
+
+        float baseSpeed = (float) this.entity.getAttributeValue(Attributes.MOVEMENT_SPEED);
+        this.entity.setSpeed(baseSpeed);
+
+        if (this.isSneaking) {
+            float sneakMultiplier = 0.3f;
+
+            try {
+                sneakMultiplier = (float) this.entity.getAttributeValue(Attributes.SNEAKING_SPEED);
+            } catch (Throwable _) {
+            }
+
+            this.entity.xxa *= sneakMultiplier;
+            this.entity.zza *= sneakMultiplier;
+        }
+
+        double dx = this.entity.getX() - this.entity.xo;
+        double dz = this.entity.getZ() - this.entity.zo;
+
+        if (this.entity.onGround() && this.isSprinting) {
+            int horizontalDistance = Math.round((float) Math.sqrt(dx * dx + dz * dz) * 100.0f);
+            if (horizontalDistance > 0) addExhaustion(0.1f * (float) horizontalDistance * 0.01f);
+        }
+    }
+
+    public void setInputs(boolean forward, boolean backward, boolean left, boolean right, boolean jump, boolean sneak, boolean sprint) {
+        this.inputForward = forward;
+        this.inputBackward = backward;
+        this.inputLeft = left;
+        this.inputRight = right;
+        this.isJumping = jump;
+        this.isSneaking = sneak;
+        this.isSprinting = sprint;
+    }
+
+    public void setYaw(float yaw) {
+        this.entity.setYRot(yaw);
+        this.entity.setYHeadRot(yaw);
+        this.entity.setYBodyRot(yaw);
+    }
+
+    public void setPitch(float pitch) {
+        this.entity.setXRot(pitch);
+    }
+
+    public void setYawAndPitch(float yaw, float pitch) {
+        setYaw(yaw);
+        setPitch(pitch);
+    }
+
+    public void lookAt(double x, double y, double z) {
+        double dx = x - this.entity.getX();
+        double dy = y - this.entity.getEyeY();
+        double dz = z - this.entity.getZ();
+
+        double horizontalDistance = Math.sqrt(dx * dx + dz * dz);
+
+        float targetYaw = (float) (Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
+        float targetPitch = (float) (-(Math.atan2(dy, horizontalDistance) * (180.0 / Math.PI)));
+
+        setYawAndPitch(targetYaw, targetPitch);
+    }
+
+    public void lookAt(Entity target) {
+        lookAt(target.getX(), target.getEyeY(), target.getZ());
+    }
+
+    public void lookAt(BlockPos pos) {
+        lookAt(pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5);
+    }
+
+    /* ==== CHAT & COMMANDS === */
+
+    public void chat(String text) {
+        if (this.entity.isRemoved()) return;
+        Automate.broadcastSystemMessage(Component.translatable("chat.type.text", this.entity.getDisplayName(), Component.literal(text)));
+    }
+
+    public void whisper(ServerPlayer target, String text) {
+        if (this.entity.isRemoved() || target == null) return;
+        target.sendSystemMessage(Component.translatable("commands.message.display.incoming", this.entity.getDisplayName(), Component.literal(text).withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC)));
+    }
+}
