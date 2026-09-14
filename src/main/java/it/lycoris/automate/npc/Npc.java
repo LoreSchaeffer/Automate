@@ -3,9 +3,12 @@ package it.lycoris.automate.npc;
 import com.google.common.base.Preconditions;
 import it.lycoris.automate.Automate;
 import it.lycoris.automate.data.NpcData;
+import it.lycoris.automate.processor.annotation.ScriptExposed;
+import it.lycoris.automate.processor.annotation.ScriptWrapper;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtOps;
@@ -14,7 +17,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket;
 import net.minecraft.resources.RegistryOps;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
@@ -31,13 +33,13 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.decoration.Mannequin;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -50,16 +52,22 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
+@ScriptWrapper
 public class Npc {
     private final NpcData data;
     private Mannequin entity;
+    private final NpcNavigator navigator;
 
     private final NpcInventory inventory;
 
     private boolean canPickupItems = true;
     private boolean isCreative = false;
-    private BlockPos respawnPos;
     private boolean showDeathMessage = true;
+    private boolean chunkLoading = true;
+    private boolean isInvisibleToMobs = true;
+
+    private BlockPos respawnPos;
+    private ChunkPos lastChunkPos = null;
 
     private int foodLevel = 20;
     private float saturationLevel = 5.0f;
@@ -78,9 +86,6 @@ public class Npc {
     private boolean isSneaking = false;
     private boolean isSprinting = false;
 
-    // TODO Eat animation
-    // TODO Npc should chunkload like players
-
     public Npc(@NotNull NpcData data, @NotNull Mannequin entity) {
         Preconditions.checkNotNull(data, "data");
         Preconditions.checkNotNull(entity, "entity");
@@ -88,10 +93,12 @@ public class Npc {
         this.data = data;
         this.entity = entity;
         this.inventory = new NpcInventory(this);
+        this.navigator = new NpcNavigator(this);
 
         this.load(data.data());
     }
 
+    @ScriptExposed(exposed = false)
     public static void initEntityStats(Mannequin entity) {
         if (entity.getAttribute(Attributes.MOVEMENT_SPEED) != null) Objects.requireNonNull(entity.getAttribute(Attributes.MOVEMENT_SPEED)).setBaseValue(0.1);
         if (entity.getAttribute(Attributes.ATTACK_DAMAGE) != null) Objects.requireNonNull(entity.getAttribute(Attributes.ATTACK_DAMAGE)).setBaseValue(1.0);
@@ -103,6 +110,7 @@ public class Npc {
 
     /* ==== SYSTEMS ==== */
 
+    @ScriptExposed(exposed = false)
     public void tick() {
         if (this.entity.isDeadOrDying()) {
             if (this.entity.deathTime >= 19) respawn();
@@ -111,13 +119,17 @@ public class Npc {
 
         if (this.entity.isRemoved()) return;
 
+        this.updateChunkLoading();
+
         this.inventory.tick();
         this.tickFood();
         this.tickPickup();
         this.tickMining();
+        this.navigator.tick();
         this.tickMovement();
     }
 
+    @ScriptExposed(exposed = false)
     public void respawn() {
         ServerLevel level = level();
 
@@ -163,11 +175,7 @@ public class Npc {
         }
     }
 
-    @SuppressWarnings("resource")
-    private void broadcastDeathMessage() {
-        if (level().getGameRules().get(GameRules.SHOW_DEATH_MESSAGES) && this.showDeathMessage) Automate.broadcastSystemMessage(this.entity.getCombatTracker().getDeathMessage());
-    }
-
+    @ScriptExposed(exposed = false)
     @SuppressWarnings("resource")
     public void onDeath(DamageSource source) {
         if (this.showDeathMessage && this.level().getGameRules().get(GameRules.SHOW_DEATH_MESSAGES)) {
@@ -176,8 +184,30 @@ public class Npc {
         }
     }
 
+    @SuppressWarnings("resource")
+    private void updateChunkLoading() {
+        int simulationDistance = Automate.getServer().getPlayerList().getSimulationDistance();
+        ServerLevel level = level();
+
+        if (!this.chunkLoading) {
+            if (this.lastChunkPos != null) {
+                level.getChunkSource().removeTicketWithRadius(Automate.NPC_TICKET, this.lastChunkPos, simulationDistance);
+                this.lastChunkPos = null;
+            }
+            return;
+        }
+
+        ChunkPos currentChunk = this.entity.chunkPosition();
+        if (this.lastChunkPos == null || !this.lastChunkPos.equals(currentChunk)) {
+            if (this.lastChunkPos != null) level.getChunkSource().removeTicketWithRadius(Automate.NPC_TICKET, this.lastChunkPos, simulationDistance);
+            level.getChunkSource().addTicketWithRadius(Automate.NPC_TICKET, currentChunk, simulationDistance);
+            this.lastChunkPos = currentChunk;
+        }
+    }
+
     /* ==== DATA PERSISTENCE ==== */
 
+    @ScriptExposed(exposed = false)
     @SuppressWarnings("resource")
     public void save(CompoundTag tag) {
         RegistryOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, level().registryAccess());
@@ -186,9 +216,12 @@ public class Npc {
         tag.putFloat("foodSaturationLevel", this.saturationLevel);
         tag.putFloat("foodExhaustionLevel", this.exhaustionLevel);
         tag.putBoolean("isCreative", this.isCreative);
+        tag.putBoolean("chunkLoading", this.chunkLoading);
+        tag.putBoolean("isInvisibleToMobs", this.isInvisibleToMobs);
         if (this.respawnPos != null) tag.putLong("respawnPos", this.respawnPos.asLong());
     }
 
+    @ScriptExposed(exposed = false)
     @SuppressWarnings("resource")
     public void load(CompoundTag tag) {
         if (tag == null || tag.isEmpty()) return;
@@ -198,10 +231,12 @@ public class Npc {
             this.inventory.load(tag.getList("Inventory").orElse(null), ops);
         }
 
-        this.foodLevel = tag.getInt("foodLevel").orElse(20);
-        this.saturationLevel = tag.getFloat("foodSaturationLevel").orElse(5.0f);
-        this.exhaustionLevel = tag.getFloat("foodExhaustionLevel").orElse(0.0f);
-        this.isCreative = tag.getBoolean("isCreative").orElse(false);
+        this.foodLevel = tag.getIntOr("foodLevel", 20);
+        this.saturationLevel = tag.getFloatOr("foodSaturationLevel", 5.0f);
+        this.exhaustionLevel = tag.getFloatOr("foodExhaustionLevel", 0.0f);
+        this.isCreative = tag.getBooleanOr("isCreative", false);
+        this.chunkLoading = tag.getBooleanOr("chunkLoading", true);
+        this.isInvisibleToMobs = tag.getBooleanOr("isInvisibleToMobs", true);
         this.respawnPos = tag.getLong("respawnPos").map(BlockPos::of).orElse(this.data.pos());
         this.entity.setInvisible(this.isCreative);
     }
@@ -216,6 +251,7 @@ public class Npc {
         return this.entity;
     }
 
+    @ScriptExposed(exposed = false)
     public void setEntity(@NotNull Mannequin entity) {
         Preconditions.checkNotNull(entity, "entity");
         this.entity = entity;
@@ -265,6 +301,7 @@ public class Npc {
         this.entity.die(source);
     }
 
+    @ScriptExposed(exposed = false)
     public RandomSource getRandom() {
         return this.entity.getRandom();
     }
@@ -302,7 +339,14 @@ public class Npc {
         this.showDeathMessage = showDeathMessage;
     }
 
-    @SuppressWarnings("resource")
+    public boolean isChunkLoading() {
+        return this.chunkLoading;
+    }
+
+    public void setChunkLoading(boolean chunkLoading) {
+        this.chunkLoading = chunkLoading;
+    }
+
     public boolean hurt(DamageSource source, float amount) {
         if (this.isCreative) return false;
         return this.entity.hurtServer(level(), source, amount);
@@ -310,6 +354,14 @@ public class Npc {
 
     public void teleportTo(double x, double y, double z) {
         this.entity.teleportTo(x, y, z);
+    }
+
+    public boolean isInvisibleToMobs() {
+        return this.isInvisibleToMobs;
+    }
+
+    public void setInvisibleToMobs(boolean invisibleToMobs) {
+        this.isInvisibleToMobs = invisibleToMobs;
     }
 
     /* ==== INVENTORY & HANDS ==== */
@@ -449,6 +501,17 @@ public class Npc {
     private void tickFood() {
         if (this.isCreative) return;
 
+        if (this.entity.isUsingItem() && this.entity.getUsedItemHand() == InteractionHand.MAIN_HAND) {
+            ItemStack usedItem = this.entity.getUseItem();
+
+            if (usedItem.has(DataComponents.FOOD)) {
+                if (this.entity.getUseItemRemainingTicks() == 1) {
+                    FoodProperties food = usedItem.get(DataComponents.FOOD);
+                    if (food != null) this.eat(food.nutrition(), food.saturation());
+                }
+            }
+        }
+
         if (this.exhaustionLevel > 4.0f) {
             this.exhaustionLevel -= 4.0f;
             if (this.saturationLevel > 0.0f) this.saturationLevel = Math.max(this.saturationLevel - 1.0f, 0.0f);
@@ -457,7 +520,6 @@ public class Npc {
 
         if (this.foodLevel >= 18 && this.entity.getHealth() > 0.0f && this.entity.getHealth() < this.entity.getMaxHealth()) {
             ++this.foodTickTimer;
-
             if (this.foodTickTimer >= 80) {
                 this.entity.heal(1.0f);
                 addExhaustion(6.0f);
@@ -465,7 +527,6 @@ public class Npc {
             }
         } else if (this.foodLevel <= 0) {
             ++this.foodTickTimer;
-
             if (this.foodTickTimer >= 80) {
                 if (this.entity.getHealth() > 1.0f) this.entity.hurtServer(this.level(), this.entity.damageSources().starve(), 1.0f);
                 this.foodTickTimer = 0;
@@ -479,6 +540,19 @@ public class Npc {
         if (this.isCreative) return;
 
         this.exhaustionLevel = Math.min(this.exhaustionLevel + exhaustion, 40.0f);
+    }
+
+    public boolean startEating() {
+        ItemStack activeItem = getActiveItem();
+
+        if (!activeItem.isEmpty() && activeItem.has(DataComponents.FOOD)) {
+            if (!this.entity.isUsingItem()) {
+                this.entity.startUsingItem(InteractionHand.MAIN_HAND);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public void eat(int foodValue, float saturationModifier) {
@@ -623,6 +697,22 @@ public class Npc {
         return heldItem.useOn(ctx);
     }
 
+    public void startUsingItem() {
+        if (!this.entity.isUsingItem()) this.entity.startUsingItem(InteractionHand.MAIN_HAND);
+    }
+
+    public void releaseUsingItem() {
+        if (this.entity.isUsingItem()) this.entity.releaseUsingItem();
+    }
+
+    public void stopUsingItem() {
+        if (this.entity.isUsingItem()) this.entity.stopUsingItem();
+    }
+
+    public int getUseItemRemainingTicks() {
+        return this.entity.getUseItemRemainingTicks();
+    }
+
     /* ==== COMBAT ==== */
 
     @SuppressWarnings("resource")
@@ -751,6 +841,26 @@ public class Npc {
         this.isJumping = jump;
         this.isSneaking = sneak;
         this.isSprinting = sprint;
+    }
+
+    public boolean navigateTo(BlockPos pos) {
+        return navigator.navigateTo(pos);
+    }
+
+    public boolean navigateTo(Entity target, double distance) {
+        return this.navigator.navigateToEntity(target, distance);
+    }
+
+    public boolean navigateTo(Entity target) {
+        return navigateTo(target, 0);
+    }
+
+    public void stopNavigation() {
+        this.navigator.stop();
+    }
+
+    public boolean isNavigating() {
+        return this.navigator.isNavigating();
     }
 
     public void setYaw(float yaw) {

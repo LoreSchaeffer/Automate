@@ -5,6 +5,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import it.lycoris.automate.commands.AScriptCommand;
 import it.lycoris.automate.commands.NpcCommand;
 import it.lycoris.automate.data.NpcSavedData;
+import it.lycoris.automate.mixin.MobAccessor;
 import it.lycoris.automate.npc.Npc;
 import it.lycoris.automate.script.ScriptManager;
 import net.fabricmc.api.ModInitializer;
@@ -15,11 +16,21 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.NeutralMob;
+import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
 import net.minecraft.world.entity.decoration.Mannequin;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.level.ChunkPos;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -31,6 +42,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class Automate implements ModInitializer {
+    public static final String MODID = "automate";
+    public static final TicketType NPC_TICKET = Registry.register(BuiltInRegistries.TICKET_TYPE, Identifier.fromNamespaceAndPath(MODID, "npc_ticket"), new TicketType(0l, 14));
     private static final Logger LOG = LoggerFactory.getLogger(Automate.class);
     private static MinecraftServer server = null;
     private static final Map<UUID, Npc> ACTIVE_NPCS = new ConcurrentHashMap<>();
@@ -44,22 +57,36 @@ public class Automate implements ModInitializer {
             Automate.server = server;
             ScriptManager.init();
         });
-
+        ServerLifecycleEvents.SERVER_STARTED.register(_ -> loadActiveNpcs());
         ServerLifecycleEvents.SERVER_STOPPING.register(_ -> saveActiveNpcs());
         ServerLifecycleEvents.BEFORE_SAVE.register((_, _, _) -> saveActiveNpcs());
 
         ServerEntityEvents.ENTITY_LOAD.register((entity, _) -> {
-            if (!(entity instanceof Mannequin mannequin)) return;
+            if (entity instanceof Mannequin mannequin) {
+                NpcSavedData.get().getNpcByUUID(mannequin.getUUID()).ifPresent(data -> {
+                    Npc existingNpc = ACTIVE_NPCS.get(mannequin.getUUID());
+                    if (existingNpc != null) {
+                        existingNpc.setEntity(mannequin);
+                    } else {
+                        Npc npc = new Npc(data, mannequin);
+                        ACTIVE_NPCS.put(npc.getUUID(), npc);
+                    }
+                });
+            }
 
-            NpcSavedData.get().getNpcByUUID(mannequin.getUUID()).ifPresent(data -> {
-                Npc existingNpc = ACTIVE_NPCS.get(mannequin.getUUID());
-                if (existingNpc != null) {
-                    existingNpc.setEntity(mannequin);
-                } else {
-                    Npc npc = new Npc(data, mannequin);
-                    ACTIVE_NPCS.put(npc.getUUID(), npc);
-                }
-            });
+            if (entity instanceof Mob mob && entity instanceof Enemy && !(entity instanceof NeutralMob)) {
+                ((MobAccessor) mob).getTargetSelector().addGoal(2, new NearestAttackableTargetGoal<>(
+                        mob,
+                        Mannequin.class,
+                        10,
+                        true,
+                        false,
+                        (target, _) -> {
+                            Npc npc = ACTIVE_NPCS.get(target.getUUID());
+                            return npc != null && !npc.isInvisibleToMobs() && !npc.isCreative();
+                        }
+                ));
+            }
         });
 
         ServerTickEvents.END_SERVER_TICK.register(_ -> ScriptManager.onServerTick());
@@ -102,8 +129,19 @@ public class Automate implements ModInitializer {
         return ACTIVE_NPCS.get(uuid);
     }
 
+    @SuppressWarnings("resource")
     public static Npc removeNpc(UUID uuid) {
-        return ACTIVE_NPCS.remove(uuid);
+        Npc npc = ACTIVE_NPCS.remove(uuid);
+
+        if (npc != null && npc.isChunkLoading() && npc.level() != null) {
+            ChunkPos pos = npc.entity().chunkPosition();
+            int loadDistance = server.getPlayerList().getSimulationDistance();
+
+            npc.level().getChunkSource().removeTicketWithRadius(NPC_TICKET, pos, loadDistance);
+            npc.setChunkLoading(false);
+        }
+
+        return npc;
     }
 
     public static void broadcastSystemMessage(Component component) {
@@ -113,6 +151,22 @@ public class Automate implements ModInitializer {
     private void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext ctx) {
         NpcCommand.register(dispatcher, ctx);
         AScriptCommand.register(dispatcher, ctx);
+    }
+
+    private void loadActiveNpcs() {
+        NpcSavedData savedData = NpcSavedData.get();
+
+        savedData.getNpcs().values().forEach(data -> {
+            if (data.data().getBoolean("chunkLoading").orElse(false)) {
+                ServerLevel level = server.getLevel(data.dimension());
+
+                if (level != null) {
+                    ChunkPos pos = new ChunkPos(data.pos().getX() >> 4, data.pos().getZ() >> 4);
+                    int loadDistance = server.getPlayerList().getSimulationDistance();
+                    level.getChunkSource().addTicketWithRadius(NPC_TICKET, pos, loadDistance);
+                }
+            }
+        });
     }
 
     private void saveActiveNpcs() {

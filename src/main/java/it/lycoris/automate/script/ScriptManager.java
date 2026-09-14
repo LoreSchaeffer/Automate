@@ -1,5 +1,6 @@
 package it.lycoris.automate.script;
 
+import it.lycoris.automate.script.api.AutomateGlobalsRegistry;
 import it.lycoris.automate.script.api.ScriptApi;
 import net.fabricmc.loader.api.FabricLoader;
 import org.mozilla.javascript.Context;
@@ -29,14 +30,13 @@ public class ScriptManager {
         try {
             if (!Files.exists(SCRIPTS_DIR)) {
                 Files.createDirectories(SCRIPTS_DIR);
+                createTsDefinitions();
                 createDefaultScript();
             }
 
             try (Context ctx = Context.enter()) {
                 sharedScope = ctx.initStandardObjects();
-
-                Object wrappedApi = Context.javaToJS(new ScriptApi(), sharedScope);
-                ScriptableObject.putProperty(sharedScope, "api", wrappedApi);
+                AutomateGlobalsRegistry.registerAll(sharedScope);
             }
 
             int count = loadAll();
@@ -143,6 +143,19 @@ public class ScriptManager {
     private static String getScriptNameFromPath(Path path) {
         String relative = SCRIPTS_DIR.relativize(path).toString();
         return relative.replace("\\", "/").replaceFirst("\\.js$", "");
+    }
+
+    private static void createTsDefinitions() {
+        Path tsDefinitions = SCRIPTS_DIR.resolve("api.d.ts");
+
+        if (!Files.exists(tsDefinitions)) {
+            try (InputStream inputStream = ScriptManager.class.getClassLoader().getResourceAsStream("api.d.ts")) {
+                if (inputStream == null) throw new IOException("TypeScript definitions 'api.d.ts' not found in mod resources.");
+                Files.copy(inputStream, tsDefinitions);
+            } catch (IOException e) {
+                LOG.error("Failed to create TypeScript definitions: {}", e.getMessage(), e);
+            }
+        }
     }
 
     private static void createDefaultScript() throws IOException {
