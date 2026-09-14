@@ -8,6 +8,7 @@ import javax.annotation.processing.SupportedAnnotationTypes;
 import javax.annotation.processing.SupportedSourceVersion;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.*;
+import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.MirroredTypeException;
 import javax.lang.model.type.TypeMirror;
 import javax.tools.Diagnostic;
@@ -23,7 +24,9 @@ import java.util.regex.Pattern;
         "it.lycoris.automate.processor.annotation.ScriptWrapper",
         "it.lycoris.automate.processor.annotation.ScriptGlobal",
         "it.lycoris.automate.processor.annotation.ExternalType",
-        "it.lycoris.automate.processor.annotation.ExternalTypes"
+        "it.lycoris.automate.processor.annotation.ExternalTypes",
+        "it.lycoris.automate.processor.annotation.ScriptEvent",
+        "it.lycoris.automate.processor.annotation.ScriptEvents"
 })
 @SupportedSourceVersion(SourceVersion.RELEASE_25)
 public class ScriptWrapperProcessor extends AbstractProcessor {
@@ -43,6 +46,7 @@ public class ScriptWrapperProcessor extends AbstractProcessor {
         globalEntries.clear();
 
         collectExternalTypes(roundEnv);
+        processScriptEvents(roundEnv, tsInterfaces, tsGlobals);
         tsInterfaces.append(externalTsDefinitions);
 
         // Process @ScriptGlobal (TS Only + Registry Accumulation)
@@ -621,6 +625,131 @@ public class ScriptWrapperProcessor extends AbstractProcessor {
             writer.print("\n");
             writer.print(globals);
         }
+    }
+
+    /* ==== SCRIPT EVENTS GENERATION ==== */
+
+    private void processScriptEvents(RoundEnvironment roundEnv, StringBuilder tsInterfaces, StringBuilder tsGlobals) {
+        List<TypeMirror> eventClasses = new ArrayList<>();
+
+        for (Element element : roundEnv.getElementsAnnotatedWith(ScriptEvent.class)) {
+            try {
+                element.getAnnotation(ScriptEvent.class).value();
+            } catch (MirroredTypeException e) {
+                eventClasses.add(e.getTypeMirror());
+            }
+        }
+
+        for (Element element : roundEnv.getElementsAnnotatedWith(ScriptEvents.class)) {
+            ScriptEvents scriptEventsAnn = element.getAnnotation(ScriptEvents.class);
+            if (scriptEventsAnn == null) continue;
+
+            for (ScriptEvent ann : scriptEventsAnn.value()) {
+                try {
+                    ann.value();
+                } catch (MirroredTypeException e) {
+                    eventClasses.add(e.getTypeMirror());
+                }
+            }
+        }
+
+        if (eventClasses.isEmpty()) return;
+
+        StringBuilder javaBody = new StringBuilder();
+        javaBody.append("/** AUTO-GENERATED EVENTS API. DO NOT MODIFY. */\n");
+        javaBody.append("public class AutomateEventsApi {\n\n");
+
+        tsInterfaces.append("declare interface AutomateEventsApi {\n");
+
+        Set<String> imports = new TreeSet<>();
+
+        for (TypeMirror tm : eventClasses) {
+            TypeElement classElement = (TypeElement) processingEnv.getTypeUtils().asElement(tm);
+            if (classElement == null) continue;
+
+            imports.add(classElement.getQualifiedName().toString());
+
+            for (Element enclosed : classElement.getEnclosedElements()) {
+                // Find all public static Event<?> fields
+                if (enclosed.getKind() == ElementKind.FIELD && enclosed.getModifiers().contains(Modifier.STATIC)) {
+                    String typeStr = enclosed.asType().toString();
+
+                    if (typeStr.startsWith("net.fabricmc.fabric.api.event.Event<")) {
+                        DeclaredType declaredType = (DeclaredType) enclosed.asType();
+                        TypeMirror listenerType = declaredType.getTypeArguments().getFirst();
+                        String listenerFqn = stripAnnotations(listenerType.toString());
+
+                        String fieldName = enclosed.getSimpleName().toString(); // e.g. START_SERVER_TICK
+                        String methodName = "on" + toCamelCase(fieldName); // e.g. onStartServerTick
+
+                        // Java Generation
+
+                        String simpleListener = simplifyType(listenerFqn, imports);
+                        javaBody.append("    public void ").append(methodName).append("(").append(simpleListener).append(" callback) {\n");
+                        javaBody.append("        ").append(classElement.getSimpleName()).append(".").append(fieldName).append(".register(callback);\n");
+                        javaBody.append("    }\n\n");
+
+                        // TypeScript Generation
+
+                        String tsCallbackSig = "(...args: any[]) => void";
+                        TypeElement listenerElement = (TypeElement) processingEnv.getTypeUtils().asElement(listenerType);
+
+                        if (listenerElement != null) {
+                            for (Element meth : listenerElement.getEnclosedElements()) {
+                                if (meth.getKind() == ElementKind.METHOD && !meth.getModifiers().contains(Modifier.DEFAULT) && !meth.getModifiers().contains(Modifier.STATIC)) {
+                                    ExecutableElement sam = (ExecutableElement) meth;
+                                    StringBuilder sig = new StringBuilder("(");
+                                    boolean first = true;
+
+                                    for (VariableElement p : sam.getParameters()) {
+                                        if (!first) sig.append(", ");
+                                        sig.append(p.getSimpleName()).append(": ").append(javaToTsType(stripAnnotations(p.asType().toString())));
+                                        first = false;
+                                    }
+
+                                    sig.append(") => ").append(javaToTsType(stripAnnotations(sam.getReturnType().toString())));
+                                    tsCallbackSig = sig.toString();
+                                    break;
+                                }
+                            }
+                        }
+
+                        tsInterfaces.append("    /** Listens to Fabric's ").append(fieldName).append(" */\n");
+                        tsInterfaces.append("    ").append(methodName).append("(callback: ").append(tsCallbackSig).append("): void;\n");
+                    }
+                }
+            }
+        }
+
+        javaBody.append("}\n");
+        tsInterfaces.append("}\n\n");
+
+        // Export the global variable for TS
+        tsGlobals.append("declare const events: AutomateEventsApi;\n");
+
+        // Save the Java File
+        StringBuilder javaFile = new StringBuilder();
+        javaFile.append("package it.lycoris.automate.script.api;\n\n");
+        for (String imp : imports) javaFile.append("import ").append(imp).append(";\n");
+        javaFile.append("\n").append(javaBody);
+
+        try {
+            saveJavaFile("it.lycoris.automate.script.api", "AutomateEventsApi", javaFile.toString());
+        } catch (Exception e) {
+            processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "Failed to save AutomateEventsApi: " + e.getMessage());
+        }
+
+        globalEntries.add(new GlobalRegistryEntry("events", "it.lycoris.automate.script.api.AutomateEventsApi"));
+    }
+
+    private String toCamelCase(String snakeCase) {
+        String[] parts = snakeCase.split("_");
+        StringBuilder camelCase = new StringBuilder();
+        for (String part : parts) {
+            if (part.isEmpty()) continue;
+            camelCase.append(part.substring(0, 1).toUpperCase()).append(part.substring(1).toLowerCase());
+        }
+        return camelCase.toString();
     }
 
     /* ==== DATA MODELS ==== */

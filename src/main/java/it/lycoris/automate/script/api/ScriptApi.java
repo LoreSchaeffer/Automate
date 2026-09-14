@@ -11,9 +11,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 @ScriptGlobal("api")
-@ExternalTypes({
-        @ExternalType(target = BlockPos.class)
-})
 public class ScriptApi {
     private static final Logger LOG = LoggerFactory.getLogger(ScriptApi.class);
 
