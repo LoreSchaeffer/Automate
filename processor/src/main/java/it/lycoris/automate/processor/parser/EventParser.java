@@ -6,6 +6,9 @@ import it.lycoris.automate.processor.annotation.ScriptEvents;
 import it.lycoris.automate.processor.model.EventCategory;
 import it.lycoris.automate.processor.model.EventMethod;
 import it.lycoris.automate.processor.registry.TypeRegistry;
+import it.lycoris.automate.processor.util.DocUtils;
+import it.lycoris.automate.processor.util.NamingUtils;
+import it.lycoris.automate.processor.util.TypeUtils;
 
 import javax.annotation.processing.RoundEnvironment;
 import javax.lang.model.element.*;
@@ -15,17 +18,37 @@ import javax.lang.model.type.TypeMirror;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Extracts and models Fabric API Event classes.
+ * <p>
+ * Operates during Phase 3 (repositioned to run while Auto-Queue is active).
+ * Iterates through classes annotated with {@code @ScriptEvent}, inspects their public static
+ * {@code Event<?>} fields, and resolves the nested SAM (Single Abstract Method) interface
+ * parameters to build a fully typed model for TypeScript and Java code generation.
+ */
 public class EventParser {
     private final TypeRegistry registry;
 
+    /**
+     * Initializes the EventParser with a reference to the central TypeRegistry.
+     *
+     * @param registry The active TypeRegistry.
+     */
     public EventParser(TypeRegistry registry) {
         if (registry == null) throw new IllegalArgumentException("TypeRegistry cannot be null");
         this.registry = registry;
     }
 
+    /**
+     * Parses the current compilation round for {@code @ScriptEvent} annotations and builds the event models.
+     *
+     * @param roundEnv The AST round environment.
+     * @return A categorized list of parsed event methods.
+     */
     public List<EventCategory> parse(RoundEnvironment roundEnv) {
-        List<TypeMirror> eventClasses = new ArrayList<>();
-
+        java.util.Map<String, TypeMirror> eventTypeMap = new java.util.LinkedHashMap<>();
+        java.util.Map<String, java.util.Map<String, String[]>> eventOverrides = new java.util.HashMap<>();
+        // Safely extract Class<?> references from the annotations, deferring to TypeMirrors
         for (Element element : roundEnv.getElementsAnnotatedWith(ScriptEvent.class)) {
             ScriptEvent ann = element.getAnnotation(ScriptEvent.class);
             if (ann == null) continue;
@@ -33,7 +56,17 @@ public class EventParser {
             try {
                 ann.value();
             } catch (MirroredTypeException e) {
-                eventClasses.add(e.getTypeMirror());
+                TypeMirror tm = e.getTypeMirror();
+                String fqn = TypeUtils.getFqn(tm);
+                eventTypeMap.put(fqn, tm);
+                java.util.Map<String, String[]> overrides = new java.util.HashMap<>();
+                for (String override : ann.paramNames()) {
+                    String[] parts = override.split(":");
+                    if (parts.length == 2) {
+                        overrides.put(parts[0].trim(), parts[1].split(","));
+                    }
+                }
+                eventOverrides.put(fqn, overrides);
             }
         }
 
@@ -45,7 +78,17 @@ public class EventParser {
                 try {
                     ann.value();
                 } catch (MirroredTypeException e) {
-                    eventClasses.add(e.getTypeMirror());
+                    TypeMirror tm = e.getTypeMirror();
+                    String fqn = TypeUtils.getFqn(tm);
+                    eventTypeMap.put(fqn, tm);
+                    java.util.Map<String, String[]> overrides = new java.util.HashMap<>();
+                    for (String override : ann.paramNames()) {
+                        String[] parts = override.split(":");
+                        if (parts.length == 2) {
+                            overrides.put(parts[0].trim(), parts[1].split(","));
+                        }
+                    }
+                    eventOverrides.put(fqn, overrides);
                 }
             }
         }
@@ -53,7 +96,8 @@ public class EventParser {
         List<EventCategory> categories = new ArrayList<>();
         ProcessorContext context = ProcessorContext.getInstance();
 
-        for (TypeMirror tm : eventClasses) {
+        for (TypeMirror tm : eventTypeMap.values()) {
+            java.util.Map<String, String[]> currentOverrides = eventOverrides.get(TypeUtils.getFqn(tm));
             TypeElement classElement = (TypeElement) context.getTypes().asElement(tm);
             if (classElement == null) continue;
 
@@ -71,52 +115,65 @@ public class EventParser {
                     if (typeStr.startsWith("net.fabricmc.fabric.api.event.Event<")) {
                         DeclaredType declaredType = (DeclaredType) enclosed.asType();
                         TypeMirror listenerType = declaredType.getTypeArguments().getFirst();
-                        String listenerFqn = registry.stripAnnotations(listenerType.toString());
 
                         String fieldName = enclosed.getSimpleName().toString();
-                        String methodName = "on" + toCamelCase(fieldName);
+                        String methodName = "on" + NamingUtils.toCamelCase(fieldName);
 
                         // Try to get Javadoc from the Event Field
-                        String tsDescription = extractDescription(enclosed);
+                        String tsDescription = DocUtils.extractJavadoc(enclosed);
 
                         // Extract actual parameter types and names from the SAM Interface
                         String tsSignature = "(...args: any[]) => void";
                         TypeElement listenerElement = (TypeElement) context.getTypes().asElement(listenerType);
 
                         if (listenerElement != null) {
+                            boolean foundSam = false;
                             for (Element meth : listenerElement.getEnclosedElements()) {
+                                // Locate the single abstract method in the listener interface
                                 if (meth.getKind() == ElementKind.METHOD && !meth.getModifiers().contains(Modifier.DEFAULT) && !meth.getModifiers().contains(Modifier.STATIC)) {
                                     ExecutableElement sam = (ExecutableElement) meth;
                                     StringBuilder sig = new StringBuilder("(");
                                     boolean first = true;
+                                    java.util.Set<String> existingNames = new java.util.HashSet<>();
 
-                                    for (VariableElement p : sam.getParameters()) {
+                                    java.util.List<? extends VariableElement> params = sam.getParameters();
+                                    String[] manualParams = currentOverrides != null ? currentOverrides.get(methodName) : null;
+                                    boolean hasValidOverride = manualParams != null && manualParams.length == params.size();
+
+                                    for (int i = 0; i < params.size(); i++) {
+                                        VariableElement p = params.get(i);
                                         if (!first) sig.append(", ");
-                                        String paramName = p.getSimpleName().toString();
+                                        TypeMirror paramType = p.asType();
 
-                                        // Avoid JS reserved keywords (fallback)
-                                        if (paramName.equals("function")) paramName = "func";
+                                        String paramName;
+                                        if (hasValidOverride) {
+                                            paramName = manualParams[i].trim();
+                                        } else {
+                                            paramName = NamingUtils.generateSemanticParamName(paramType, p.getSimpleName().toString(), existingNames);
+                                        }
 
-                                        String cleanParamType = registry.stripAnnotations(p.asType().toString());
+                                        paramName = NamingUtils.sanitizeTsIdentifier(paramName);
 
                                         // Ask the registry to translate the Java type to TS
-                                        sig.append(paramName).append(": ").append(registry.getTsType(cleanParamType));
+                                        sig.append(paramName).append(": ").append(registry.getTsType(paramType));
                                         first = false;
                                     }
 
-                                    String cleanReturnType = registry.stripAnnotations(sam.getReturnType().toString());
-                                    sig.append(") => ").append(registry.getTsType(cleanReturnType));
+                                    TypeMirror returnType = sam.getReturnType();
+                                    sig.append(") => ").append(registry.getTsType(returnType));
                                     tsSignature = sig.toString();
 
                                     // If field has no javadoc, try to get it from the Method itself
-                                    if (tsDescription.isBlank()) tsDescription = extractDescription(meth);
+                                    if (tsDescription.isBlank()) tsDescription = DocUtils.extractJavadoc(meth);
 
+                                    foundSam = true;
                                     break;
                                 }
                             }
+                            if (!foundSam) context.logError("Event listener interface does not contain a single abstract method (SAM)", enclosed);
                         }
 
-                        methods.add(new EventMethod(methodName, listenerFqn, fieldName, tsSignature, tsDescription));
+                        methods.add(new EventMethod(methodName, listenerType, fieldName, tsSignature, tsDescription));
                     }
                 }
             }
@@ -125,23 +182,5 @@ public class EventParser {
         }
 
         return categories;
-    }
-
-    private String extractDescription(Element element) {
-        String docComment = ProcessorContext.getInstance().getElements().getDocComment(element);
-        if (docComment != null && !docComment.isBlank()) return docComment.trim();
-        return "";
-    }
-
-    private String toCamelCase(String snakeCase) {
-        String[] parts = snakeCase.split("_");
-        StringBuilder camelCase = new StringBuilder();
-
-        for (String part : parts) {
-            if (part.isEmpty()) continue;
-            camelCase.append(part.substring(0, 1).toUpperCase()).append(part.substring(1).toLowerCase());
-        }
-
-        return camelCase.toString();
     }
 }

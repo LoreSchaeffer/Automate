@@ -247,6 +247,7 @@ public class Npc {
         return this.data;
     }
 
+    @ScriptExposed(exposed = false)
     public LivingEntity entity() {
         return this.entity;
     }

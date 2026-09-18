@@ -4,28 +4,48 @@ import it.lycoris.automate.processor.model.WrapperClass;
 import it.lycoris.automate.processor.model.WrapperMethod;
 import it.lycoris.automate.processor.model.WrapperParam;
 import it.lycoris.automate.processor.registry.TypeRegistry;
+import it.lycoris.automate.processor.util.DocUtils;
+import it.lycoris.automate.processor.util.ImportCollector;
+import it.lycoris.automate.processor.util.TypeUtils;
 
+import javax.lang.model.type.TypeMirror;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
 
+/**
+ * Handles the generation of the MCP (Model Context Protocol) Adapter classes.
+ * <p>
+ * For every {@code @ScriptWrapper}, this generator emits an adapter class that acts as a bridge
+ * between an AI Agent's LLM outputs (JSON) and the native Java proxy execution.
+ */
 public class McpGenerator {
     private final TypeRegistry registry;
 
+    /**
+     * Initializes the McpGenerator.
+     *
+     * @param registry The active TypeRegistry.
+     */
     public McpGenerator(TypeRegistry registry) {
         if (registry == null) throw new IllegalArgumentException("TypeRegistry cannot be null");
         this.registry = registry;
     }
 
+    /**
+     * Generates the complete MCP Adapter class for a given wrapper model.
+     *
+     * @param model The fully parsed wrapper model.
+     * @return The complete Java source string.
+     */
     public String generateAdapter(WrapperClass model) {
         StringBuilder body = new StringBuilder();
-        Set<String> imports = new TreeSet<>();
+        ImportCollector imports = new ImportCollector();
 
-        imports.add("com.google.gson.Gson");
-        imports.add("com.google.gson.JsonArray");
-        imports.add("com.google.gson.JsonObject");
-        imports.add(model.originalFqn());
+        imports.addRaw("com.google.gson.Gson");
+        imports.addRaw("com.google.gson.JsonArray");
+        imports.addRaw("com.google.gson.JsonObject");
+        imports.addRaw(model.originalFqn());
 
         body.append("/** AUTO-GENERATED MCP ADAPTER. DO NOT MODIFY. */\n");
         body.append("public class ").append(model.wrapperName()).append("McpAdapter {\n\n");
@@ -54,11 +74,7 @@ public class McpGenerator {
             body.append("            tool.addProperty(\"name\", \"").append(uniqueToolName).append("\");\n");
 
             String rawDesc = method.tsDescription().isEmpty() ? "Executes " + method.name() : method.tsDescription();
-            String safeDesc = rawDesc
-                    .replace("\\", "\\\\")
-                    .replace("\"", "\\\"")
-                    .replace("\n", "\\n")
-                    .replace("\r", "");
+            String safeDesc = DocUtils.sanitizeForJavaString(rawDesc);
 
             body.append("            tool.addProperty(\"description\", \"").append(safeDesc).append("\");\n");
 
@@ -68,9 +84,24 @@ public class McpGenerator {
             body.append("            JsonArray required = new JsonArray();\n");
 
             for (WrapperParam param : method.params()) {
-                String mcpType = javaToMcpJsonType(param.typeFqn());
                 body.append("            JsonObject p_").append(param.name()).append(" = new JsonObject();\n");
-                body.append("            p_").append(param.name()).append(".addProperty(\"type\", \"").append(mcpType).append("\");\n");
+
+                if (registry.isEnum(param.type())) {
+                    body.append("            p_").append(param.name()).append(".addProperty(\"type\", \"string\");\n");
+                    body.append("            JsonArray enumArray_").append(param.name()).append(" = new JsonArray();\n");
+
+                    List<String> constants = registry.getEnumConstants(param.type());
+                    if (constants != null) {
+                        for (String constant : constants) {
+                            body.append("            enumArray_").append(param.name()).append(".add(\"").append(constant).append("\");\n");
+                        }
+                    }
+                    body.append("            p_").append(param.name()).append(".add(\"enum\", enumArray_").append(param.name()).append(");\n");
+                } else {
+                    String mcpType = javaToMcpJsonType(param.type());
+                    body.append("            p_").append(param.name()).append(".addProperty(\"type\", \"").append(mcpType).append("\");\n");
+                }
+
                 body.append("            props.add(\"").append(param.name()).append("\", p_").append(param.name()).append(");\n");
                 body.append("            required.add(\"").append(param.name()).append("\");\n");
             }
@@ -96,8 +127,10 @@ public class McpGenerator {
             StringBuilder callParams = new StringBuilder();
             for (int i = 0; i < method.params().size(); i++) {
                 WrapperParam param = method.params().get(i);
-                String simpleParamType = registry.getSimpleName(param.typeFqn());
-                addImportIfNeeded(imports, param.typeFqn());
+
+                String fqn = TypeUtils.getFqn(param.type());
+                imports.add(fqn);
+                String simpleParamType = TypeUtils.getSimpleName(param.type()) + TypeUtils.getArraySuffix(param.type());
 
                 body.append("                if (!args.has(\"").append(param.name()).append("\")) throw new IllegalArgumentException(\"Missing argument: ").append(param.name()).append("\");\n");
                 body.append("                ").append(simpleParamType).append(" p_").append(param.name()).append(" = GSON.fromJson(args.get(\"").append(param.name()).append("\"), ").append(simpleParamType).append(".class);\n");
@@ -107,7 +140,7 @@ public class McpGenerator {
             }
 
             body.append("                ");
-            if (!method.returnTypeFqn().equals("void")) {
+            if (!TypeUtils.getFqn(method.returnType()).equals("void")) {
                 body.append("Object result = context.").append(method.name()).append("(").append(callParams).append(");\n");
                 body.append("                return result != null ? GSON.toJsonTree(result) : \"Success\";\n");
             } else {
@@ -122,25 +155,22 @@ public class McpGenerator {
         body.append("    }\n");
         body.append("}\n");
 
-        StringBuilder file = new StringBuilder();
-        file.append("package ").append(model.wrapperPackage()).append(";\n\n");
-        for (String imp : imports) file.append("import ").append(imp).append(";\n");
-        if (!imports.isEmpty()) file.append("\n");
-        file.append(body);
-
-        return file.toString();
+        return "package " + model.wrapperPackage() + ";\n\n" +
+                imports.render() +
+                body;
     }
 
-    private void addImportIfNeeded(Set<String> imports, String fqn) {
-        String clean = registry.stripAnnotations(fqn).replaceAll("<.*>", "");
-        if (!clean.startsWith("java.lang.") && clean.contains(".")) {
-            imports.add(clean);
-        }
-    }
+    /**
+     * Maps an AST TypeMirror to a fundamental JSON schema data type.
+     *
+     * @param typeMirror The AST TypeMirror.
+     * @return The corresponding JSON schema type string ("number", "boolean", "string", "array", or "object").
+     */
+    private String javaToMcpJsonType(TypeMirror typeMirror) {
+        if (TypeUtils.getArrayDimensions(typeMirror) > 0) return "array";
 
-    private String javaToMcpJsonType(String fqnType) {
-        String clean = registry.stripAnnotations(fqnType).replaceAll("<.*>", "");
-        return switch (clean) {
+        String baseFqn = TypeUtils.getFqn(typeMirror);
+        return switch (baseFqn) {
             case "int", "double", "float", "long", "short", "byte" -> "number";
             case "boolean" -> "boolean";
             case "java.lang.String" -> "string";

@@ -1,167 +1,181 @@
 package it.lycoris.automate.processor.generator;
 
+import com.squareup.javapoet.*;
 import it.lycoris.automate.processor.model.*;
-import it.lycoris.automate.processor.registry.TypeRegistry;
+import it.lycoris.automate.processor.util.NamingUtils;
 
+import javax.lang.model.element.Modifier;
 import java.util.List;
-import java.util.Set;
-import java.util.TreeSet;
 
+/**
+ * Handles the generation of Java source files using JavaPoet, primarily producing
+ * the secure proxies that bridge the Rhino scripting engine to the native codebase.
+ */
 public class JavaGenerator {
-    private final TypeRegistry registry;
-
-    public JavaGenerator(TypeRegistry registry) {
-        if (registry == null) throw new IllegalArgumentException("TypeRegistry cannot be null");
-        this.registry = registry;
+    /**
+     * Initializes the JavaGenerator.
+     */
+    public JavaGenerator() {
     }
 
+    /**
+     * Generates a secure Java wrapper class for a {@code @ScriptWrapper} annotated model.
+     *
+     * @param model The fully parsed wrapper model.
+     * @return The complete Java source string.
+     */
     public String generateWrapper(WrapperClass model) {
-        StringBuilder body = new StringBuilder();
-        Set<String> imports = new TreeSet<>();
-        imports.add(model.originalFqn());
+        ClassName originalClass = ClassName.bestGuess(model.originalFqn());
 
-        body.append("/** AUTO-GENERATED CLASS. DO NOT MODIFY. */\n");
-        body.append("public class ").append(model.wrapperName()).append(" {\n");
-        body.append("    private final ").append(model.originalSimpleName()).append(" instance;\n\n");
+        TypeSpec.Builder classBuilder = TypeSpec.classBuilder(model.wrapperName())
+                .addModifiers(Modifier.PUBLIC)
+                .addJavadoc("AUTO-GENERATED CLASS. DO NOT MODIFY.\n")
+                .addField(originalClass, "instance", Modifier.PRIVATE, Modifier.FINAL);
 
-        body.append("    public ").append(model.wrapperName()).append("(").append(model.originalSimpleName()).append(" instance) {\n");
-        body.append("        this.instance = instance;\n");
-        body.append("    }\n\n");
+        MethodSpec constructor = MethodSpec.constructorBuilder()
+                .addModifiers(Modifier.PUBLIC)
+                .addParameter(originalClass, "instance")
+                .addStatement("this.instance = instance")
+                .build();
+        classBuilder.addMethod(constructor);
 
-        body.append("    public ").append(model.originalSimpleName()).append(" getRawInstance() {\n");
-        body.append("        return this.instance;\n");
-        body.append("    }\n\n");
+        MethodSpec getRawInstance = MethodSpec.methodBuilder("getRawInstance")
+                .returns(originalClass)
+                .addStatement("return this.instance")
+                .build(); // Package-private for security
+        classBuilder.addMethod(getRawInstance);
 
         for (WrapperField field : model.fields()) {
-            String simpleType = registry.getSimpleName(field.typeFqn());
-            addImportIfNeeded(imports, field.typeFqn());
+            TypeName fieldType = TypeName.get(field.type());
+            String capitalizedName = NamingUtils.capitalize(field.name());
 
-            String capitalizedName = field.name().substring(0, 1).toUpperCase() + field.name().substring(1);
-
-            body.append("    public ").append(simpleType).append(" get").append(capitalizedName).append("() {\n");
-            body.append("        return this.instance.").append(field.name()).append(";\n");
-            body.append("    }\n\n");
+            MethodSpec getter = MethodSpec.methodBuilder("get" + capitalizedName)
+                    .addModifiers(Modifier.PUBLIC)
+                    .returns(fieldType)
+                    .addStatement("return this.instance.$L", field.name())
+                    .build();
+            classBuilder.addMethod(getter);
 
             if (!field.isFinal()) {
-                body.append("    public void set").append(capitalizedName).append("(").append(simpleType).append(" value) {\n");
-                body.append("        this.instance.").append(field.name()).append(" = value;\n");
-                body.append("    }\n\n");
+                MethodSpec setter = MethodSpec.methodBuilder("set" + capitalizedName)
+                        .addModifiers(Modifier.PUBLIC)
+                        .addParameter(fieldType, "value")
+                        .addStatement("this.instance.$L = value", field.name())
+                        .build();
+                classBuilder.addMethod(setter);
             }
         }
 
         for (WrapperMethod method : model.methods()) {
-            String simpleReturnType = registry.getSimpleName(method.returnTypeFqn());
-            addImportIfNeeded(imports, method.returnTypeFqn());
+            TypeName returnType = TypeName.get(method.returnType());
+            MethodSpec.Builder methodBuilder = MethodSpec.methodBuilder(method.name())
+                    .addModifiers(Modifier.PUBLIC)
+                    .returns(returnType);
 
-            StringBuilder paramDef = new StringBuilder();
             StringBuilder paramCall = new StringBuilder();
-
-            for (int i = 0; i < method.params().size(); i++) {
-                WrapperParam param = method.params().get(i);
-                String simpleParamType = registry.getSimpleName(param.typeFqn());
-                addImportIfNeeded(imports, param.typeFqn());
-
-                paramDef.append(simpleParamType).append(" ").append(param.name());
+            boolean first = true;
+            for (WrapperParam param : method.params()) {
+                TypeName paramType = TypeName.get(param.type());
+                methodBuilder.addParameter(paramType, param.name());
+                if (!first) paramCall.append(", ");
                 paramCall.append(param.name());
-
-                if (i < method.params().size() - 1) {
-                    paramDef.append(", ");
-                    paramCall.append(", ");
-                }
+                first = false;
             }
 
-            body.append("    public ").append(simpleReturnType).append(" ").append(method.name()).append("(").append(paramDef).append(") {\n");
-            body.append("        ");
-            if (!simpleReturnType.equals("void")) body.append("return ");
-            body.append("this.instance.").append(method.name()).append("(").append(paramCall).append(");\n");
-            body.append("    }\n\n");
+            if (returnType.equals(TypeName.VOID)) {
+                methodBuilder.addStatement("this.instance.$L($L)", method.name(), paramCall.toString());
+            } else {
+                methodBuilder.addStatement("return this.instance.$L($L)", method.name(), paramCall.toString());
+            }
+
+            classBuilder.addMethod(methodBuilder.build());
         }
 
-        body.append("}\n");
+        JavaFile javaFile = JavaFile.builder(model.wrapperPackage(), classBuilder.build())
+                .indent("    ")
+                .build();
 
-        return assembleFile(model.wrapperPackage(), imports, body.toString());
+        return javaFile.toString();
     }
 
+    /**
+     * Generates the {@code EventsApi} Java class for scripting callbacks.
+     *
+     * @param categories The parsed and categorized Fabric events.
+     * @return The complete Java source string.
+     */
     public String generateEventsApi(List<EventCategory> categories) {
-        StringBuilder body = new StringBuilder();
-        Set<String> imports = new TreeSet<>();
+        TypeSpec.Builder eventsApiBuilder = TypeSpec.classBuilder("EventsApi")
+                .addModifiers(Modifier.PUBLIC)
+                .addJavadoc("AUTO-GENERATED EVENTS API. DO NOT MODIFY.\n");
 
-        body.append("/** AUTO-GENERATED EVENTS API. DO NOT MODIFY. */\n");
-        body.append("public class EventsApi {\n\n");
-
-        // Instantiate categories
         for (EventCategory category : categories) {
-            String className = category.categoryName().substring(0, 1).toUpperCase() + category.categoryName().substring(1) + "Category";
-            body.append("    public final ").append(className).append(" ").append(category.categoryName()).append(" = new ").append(className).append("();\n");
-            imports.add(category.originalTargetClass());
-        }
+            String className = NamingUtils.capitalize(category.categoryName()) + "Category";
+            ClassName categoryClass = ClassName.get("it.lycoris.automate.script.api.EventsApi", className);
 
-        body.append("\n");
+            eventsApiBuilder.addField(FieldSpec.builder(categoryClass, category.categoryName())
+                    .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
+                    .initializer("new $T()", categoryClass)
+                    .build());
 
-        // Define category inner classes
-        for (EventCategory category : categories) {
-            String className = category.categoryName().substring(0, 1).toUpperCase() + category.categoryName().substring(1) + "Category";
-            String targetSimpleName = registry.getSimpleName(category.originalTargetClass());
+            TypeSpec.Builder categoryClassBuilder = TypeSpec.classBuilder(className)
+                    .addModifiers(Modifier.PUBLIC, Modifier.STATIC);
 
-            body.append("    public static class ").append(className).append(" {\n");
+            ClassName targetClass = ClassName.bestGuess(category.originalTargetClass());
 
             for (EventMethod event : category.events()) {
-                String targetFqn = category.originalTargetClass();
-                String listenerType;
+                TypeName listenerType = TypeName.get(event.listenerType());
 
-                if (event.listenerFqn().startsWith(targetFqn + ".")) listenerType = targetSimpleName + "." + event.listenerFqn().substring(targetFqn.length() + 1);
-                else listenerType = event.listenerFqn();
+                MethodSpec registerMethod = MethodSpec.methodBuilder(event.name())
+                        .addModifiers(Modifier.PUBLIC)
+                        .addParameter(listenerType, "callback")
+                        .addStatement("$T.$L.register(callback)", targetClass, event.originalEventField())
+                        .build();
 
-                body.append("        public void ").append(event.name()).append("(").append(listenerType).append(" callback) {\n");
-                body.append("            ").append(targetSimpleName).append(".").append(event.originalEventField()).append(".register(callback);\n");
-                body.append("        }\n");
+                categoryClassBuilder.addMethod(registerMethod);
             }
-            body.append("    }\n\n");
+
+            eventsApiBuilder.addType(categoryClassBuilder.build());
         }
 
-        body.append("}\n");
-        return assembleFile("it.lycoris.automate.script.api", imports, body.toString());
+        JavaFile javaFile = JavaFile.builder("it.lycoris.automate.script.api", eventsApiBuilder.build())
+                .indent("    ")
+                .build();
+
+        return javaFile.toString();
     }
 
+    /**
+     * Generates the {@code AutomateGlobalsRegistry} class for Rhino binding.
+     *
+     * @param globals The collected list of script global configurations.
+     * @return The complete Java source string.
+     */
     public String generateGlobalsRegistry(List<GlobalRegistryEntry> globals) {
-        StringBuilder body = new StringBuilder();
-        Set<String> imports = new TreeSet<>();
-        imports.add("org.mozilla.javascript.Context");
-        imports.add("org.mozilla.javascript.Scriptable");
-        imports.add("org.mozilla.javascript.ScriptableObject");
+        ClassName contextClass = ClassName.get("org.mozilla.javascript", "Context");
+        ClassName scriptableClass = ClassName.get("org.mozilla.javascript", "Scriptable");
+        ClassName scriptableObjectClass = ClassName.get("org.mozilla.javascript", "ScriptableObject");
 
-        body.append("/** AUTO-GENERATED GLOBALS REGISTRY. DO NOT MODIFY. */\n");
-        body.append("public class AutomateGlobalsRegistry {\n\n");
-        body.append("    public static void registerAll(Scriptable sharedScope) {\n");
+        MethodSpec.Builder registerAllBuilder = MethodSpec.methodBuilder("registerAll")
+                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addParameter(scriptableClass, "sharedScope");
 
         for (GlobalRegistryEntry entry : globals) {
-            imports.add(entry.originalFqn());
-            String simpleName = registry.getSimpleName(entry.originalFqn());
-
-            body.append("        ScriptableObject.putProperty(sharedScope, \"")
-                    .append(entry.variableName())
-                    .append("\", ")
-                    .append(" Context.javaToJS(new ").append(simpleName).append("(), sharedScope)")
-                    .append(");\n");
+            ClassName globalClass = ClassName.bestGuess(entry.originalFqn());
+            registerAllBuilder.addStatement("$T.putProperty(sharedScope, $S, $T.javaToJS(new $T(), sharedScope))",
+                    scriptableObjectClass, entry.variableName(), contextClass, globalClass);
         }
 
-        body.append("    }\n");
-        body.append("}\n");
+        TypeSpec registryClass = TypeSpec.classBuilder("AutomateGlobalsRegistry")
+                .addModifiers(Modifier.PUBLIC)
+                .addJavadoc("AUTO-GENERATED GLOBALS REGISTRY. DO NOT MODIFY.\n")
+                .addMethod(registerAllBuilder.build())
+                .build();
 
-        return assembleFile("it.lycoris.automate.script.api", imports, body.toString());
-    }
+        JavaFile javaFile = JavaFile.builder("it.lycoris.automate.script.api", registryClass)
+                .indent("    ")
+                .build();
 
-    private void addImportIfNeeded(Set<String> imports, String fqn) {
-        String clean = registry.stripAnnotations(fqn).replaceAll("<.*>", "");
-        if (!clean.startsWith("java.lang.") && clean.contains(".")) imports.add(clean);
-    }
-
-    private String assembleFile(String packageName, Set<String> imports, String body) {
-        StringBuilder file = new StringBuilder();
-        file.append("package ").append(packageName).append(";\n\n");
-        for (String imp : imports) file.append("import ").append(imp).append(";\n");
-        if (!imports.isEmpty()) file.append("\n");
-        file.append(body);
-        return file.toString();
+        return javaFile.toString();
     }
 }

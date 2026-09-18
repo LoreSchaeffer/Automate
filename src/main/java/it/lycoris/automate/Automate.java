@@ -42,9 +42,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class Automate implements ModInitializer {
+    public static final Logger LOG = LoggerFactory.getLogger(Automate.class);
     public static final String MODID = "automate";
     public static final TicketType NPC_TICKET = Registry.register(BuiltInRegistries.TICKET_TYPE, Identifier.fromNamespaceAndPath(MODID, "npc_ticket"), new TicketType(0l, 14));
-    private static final Logger LOG = LoggerFactory.getLogger(Automate.class);
     private static MinecraftServer server = null;
     private static final Map<UUID, Npc> ACTIVE_NPCS = new ConcurrentHashMap<>();
 
