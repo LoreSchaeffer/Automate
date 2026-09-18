@@ -14,5 +14,8 @@
   "commands.ascript.unload.single.success": "Script '%s' unloaded successfully",
   "commands.ascript.reload.all.success": "Successfully reloaded %d scripts",
   "commands.ascript.reload.single.success": "Script '%s' reloaded successfully",
-  "commands.ascript.reload.single.failed": "Failed to reload script '%s'. Check console for errors"
+  "commands.ascript.reload.single.failed": "Failed to reload script '%s'. Check console for errors",
+
+  "text.config.automate.option.scriptDataContextIsolation": "Script Data Context Isolation",
+  "text.config.automate.option.scriptDataContextIsolation.tooltip": "Enabled: Scripts can only access files in their own directory.\nDisabled: Scripts can access all script directories."
 }

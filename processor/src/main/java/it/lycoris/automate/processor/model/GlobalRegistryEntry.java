@@ -9,9 +9,11 @@ package it.lycoris.automate.processor.model;
  *
  * @param variableName The string identifier for the global variable as exposed to JavaScript (e.g., "Server", "Events").
  * @param originalFqn  The fully qualified name of the Java class to be instantiated and injected.
+ * @param shared       Whether this global is instantiated globally once (true) or per-script (false).
  */
 public record GlobalRegistryEntry(
         String variableName,
-        String originalFqn
+        String originalFqn,
+        boolean shared
 ) {
 }

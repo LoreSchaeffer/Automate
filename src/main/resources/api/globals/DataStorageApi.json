@@ -1,0 +1,5 @@
+{
+  "target": "it.lycoris.automate.script.api.DataStorageApi",
+  "global": "fs",
+  "shared": false
+}

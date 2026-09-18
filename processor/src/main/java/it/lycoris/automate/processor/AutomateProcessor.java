@@ -65,10 +65,10 @@ public class AutomateProcessor extends AbstractProcessor {
         globalEntries.clear();
 
         // Categorized output collectors for deterministic, sorted TypeScript emission.
-        StringBuilder tsEvents = new StringBuilder();              // Events interface block
+        TreeMap<String, String> tsGlobalInterfaces = new TreeMap<>(); // Global interfaces (shared and not shared)
         TreeMap<String, String> tsEnums = new TreeMap<>();         // Enum type declarations
         TreeMap<String, String> tsExternalTypes = new TreeMap<>(); // External type interfaces (manual + ghost)
-        StringBuilder tsConsts = new StringBuilder();              // declare const globals
+        TreeMap<String, String> tsConsts = new TreeMap<>();        // declare const globals
 
         // Init parsers & loaders
         ExternalParser extParser = new ExternalParser(typeRegistry);
@@ -84,7 +84,7 @@ public class AutomateProcessor extends AbstractProcessor {
             /* ==== Phase 2: Manual External Types (JSON-driven) ==== */
             // Load export definitions from JSON files. The Auto-Queue is DISABLED here.
             List<ExternalTypeDefinition> exportDefinitions = exportLoader.loadDefinitions();
-            extParser.parseAndGenerateTs(exportDefinitions, tsEnums, tsExternalTypes);
+            extParser.parseAndGenerateTs(exportDefinitions, tsEnums, tsExternalTypes, tsGlobalInterfaces);
 
             // Register global entries from JSON
             for (ExternalTypeDefinition def : exportDefinitions) {
@@ -92,8 +92,8 @@ public class AutomateProcessor extends AbstractProcessor {
                     TypeElement targetElement = processingEnv.getElementUtils().getTypeElement(def.getTarget());
                     if (targetElement != null) {
                         String tsName = targetElement.getSimpleName().toString();
-                        globalEntries.add(new GlobalRegistryEntry(def.getGlobal(), def.getTarget()));
-                        tsConsts.append("declare const ").append(def.getGlobal()).append(": ").append(tsName).append(";\n");
+                        globalEntries.add(new GlobalRegistryEntry(def.getGlobal(), def.getTarget(), def.isShared()));
+                        tsConsts.put(def.getGlobal(), "declare const " + def.getGlobal() + ": " + tsName + ";\n");
                     }
                 }
             }
@@ -108,10 +108,10 @@ public class AutomateProcessor extends AbstractProcessor {
             List<EventCategory> eventCategories = eventParser.parse();
             if (!eventCategories.isEmpty()) {
                 saveFile("it.lycoris.automate.script.api", "EventsApi", javaGen.generateEventsApi(eventCategories));
-                tsEvents.append(tsGen.generateEventsInterface(eventCategories));
+                tsGlobalInterfaces.put("EventsApi", tsGen.generateEventsInterface(eventCategories));
 
-                globalEntries.add(new GlobalRegistryEntry("Events", "it.lycoris.automate.script.api.EventsApi"));
-                tsConsts.append("declare const Events: EventsApi;\n");
+                globalEntries.add(new GlobalRegistryEntry("Events", "it.lycoris.automate.script.api.EventsApi", true));
+                tsConsts.put("Events", "declare const Events: EventsApi;\n");
             }
 
             /* ==== Phase 5: Disable Auto-Queue ==== */
@@ -132,14 +132,18 @@ public class AutomateProcessor extends AbstractProcessor {
             /* ==== Phase 8: Final File Output ==== */
             // Assemble TypeScript in deterministic order
             StringBuilder tsOutput = new StringBuilder();
-            tsOutput.append(tsEvents);
+            for (String block : tsGlobalInterfaces.values()) tsOutput.append(block);
             for (String block : tsEnums.values()) tsOutput.append(block);
             for (String block : tsExternalTypes.values()) tsOutput.append(block);
 
             if (!globalEntries.isEmpty()) {
                 saveFile("it.lycoris.automate.script.api", "AutomateGlobalsRegistry", javaGen.generateGlobalsRegistry(globalEntries));
             }
-            saveTsFile(tsOutput.toString(), tsConsts.toString());
+            
+            StringBuilder finalConsts = new StringBuilder();
+            for (String block : tsConsts.values()) finalConsts.append(block);
+            
+            saveTsFile(tsOutput.toString(), finalConsts.toString());
         } catch (Exception e) {
             ProcessorContext.getInstance().logError("Fatal error during processing: " + e.getMessage());
             System.err.println("Fatal error during processing: " + e.getMessage());

@@ -76,20 +76,31 @@ public class JavaGenerator {
         ClassName scriptableClass = ClassName.get("org.mozilla.javascript", "Scriptable");
         ClassName scriptableObjectClass = ClassName.get("org.mozilla.javascript", "ScriptableObject");
 
-        MethodSpec.Builder registerAllBuilder = MethodSpec.methodBuilder("registerAll")
+        MethodSpec.Builder registerSharedBuilder = MethodSpec.methodBuilder("registerShared")
                 .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
                 .addParameter(scriptableClass, "sharedScope");
 
+        MethodSpec.Builder registerLocalBuilder = MethodSpec.methodBuilder("registerLocal")
+                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addParameter(scriptableClass, "scriptScope")
+                .addParameter(String.class, "scriptId");
+
         for (GlobalRegistryEntry entry : globals) {
             ClassName globalClass = ClassName.bestGuess(entry.originalFqn());
-            registerAllBuilder.addStatement("$T.putProperty(sharedScope, $S, $T.javaToJS(new $T(), sharedScope))",
-                    scriptableObjectClass, entry.variableName(), contextClass, globalClass);
+            if (entry.shared()) {
+                registerSharedBuilder.addStatement("$T.putProperty(sharedScope, $S, $T.javaToJS(new $T(), sharedScope))",
+                        scriptableObjectClass, entry.variableName(), contextClass, globalClass);
+            } else {
+                registerLocalBuilder.addStatement("$T.putProperty(scriptScope, $S, $T.javaToJS(new $T(scriptId), scriptScope))",
+                        scriptableObjectClass, entry.variableName(), contextClass, globalClass);
+            }
         }
 
         TypeSpec registryClass = TypeSpec.classBuilder("AutomateGlobalsRegistry")
                 .addModifiers(Modifier.PUBLIC)
                 .addJavadoc("AUTO-GENERATED GLOBALS REGISTRY. DO NOT MODIFY.\n")
-                .addMethod(registerAllBuilder.build())
+                .addMethod(registerSharedBuilder.build())
+                .addMethod(registerLocalBuilder.build())
                 .build();
 
         JavaFile javaFile = JavaFile.builder("it.lycoris.automate.script.api", registryClass)

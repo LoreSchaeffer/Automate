@@ -35,7 +35,7 @@ public class ScriptManager {
             try (Context ctx = Context.enter()) {
                 ctx.setWrapFactory(SECURE_WRAP_FACTORY);
                 sharedScope = ctx.initStandardObjects();
-                AutomateGlobalsRegistry.registerAll(sharedScope);
+                AutomateGlobalsRegistry.registerShared(sharedScope);
             }
 
             int count = loadAll();
@@ -114,6 +114,8 @@ public class ScriptManager {
             Scriptable scriptScope = ctx.newObject(sharedScope);
             scriptScope.setPrototype(sharedScope);
             scriptScope.setParentScope(null);
+
+            AutomateGlobalsRegistry.registerLocal(scriptScope, scriptName);
 
             ctx.evaluateString(scriptScope, scriptContent, file.getFileName().toString(), 1, null);
 

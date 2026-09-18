@@ -8,12 +8,6 @@ import it.lycoris.automate.Automate;
 @Modmenu(modId = Automate.MODID)
 public class AutomateConfigModel {
     // Docs: https://docs.wispforest.io/owo/config/getting-started
-    public int test = 10;
-    public boolean toggle = false;
-    public Choices choices = Choices.B_CHOICE;
 
-    public enum Choices {
-        A_CHOICE,
-        B_CHOICE,
-    }
+    public boolean scriptDataContextIsolation = true;
 }

@@ -47,10 +47,11 @@ public class ExternalParser {
      * @param definitions     The list of parsed export definitions from JSON files.
      * @param enumOutput      Map to collect generated enum type declarations, keyed by type name.
      * @param interfaceOutput Map to collect generated interface declarations, keyed by type name.
+     * @param globalInterfaceOutput Map to collect generated global interface declarations, keyed by type name.
      */
-    public void parseAndGenerateTs(List<ExternalTypeDefinition> definitions, Map<String, String> enumOutput, Map<String, String> interfaceOutput) {
+    public void parseAndGenerateTs(List<ExternalTypeDefinition> definitions, Map<String, String> enumOutput, Map<String, String> interfaceOutput, Map<String, String> globalInterfaceOutput) {
         for (ExternalTypeDefinition def : definitions) {
-            processDefinition(def, enumOutput, interfaceOutput);
+            processDefinition(def, enumOutput, interfaceOutput, globalInterfaceOutput);
         }
     }
 
@@ -61,8 +62,9 @@ public class ExternalParser {
      * @param def             The parsed export definition.
      * @param enumOutput      Map to collect generated enum type declarations.
      * @param interfaceOutput Map to collect generated interface declarations.
+     * @param globalInterfaceOutput Map to collect generated global interface declarations.
      */
-    private void processDefinition(ExternalTypeDefinition def, Map<String, String> enumOutput, Map<String, String> interfaceOutput) {
+    private void processDefinition(ExternalTypeDefinition def, Map<String, String> enumOutput, Map<String, String> interfaceOutput, Map<String, String> globalInterfaceOutput) {
         ProcessorContext context = ProcessorContext.getInstance();
 
         TypeElement targetElement = context.getElements().getTypeElement(def.getTarget());
@@ -71,17 +73,25 @@ public class ExternalParser {
             return;
         }
 
+        boolean hasInclude = !def.getInclude().isEmpty();
         Set<String> whitelist = new HashSet<>();
-        for (String inc : def.getInclude()) whitelist.add(inc.replaceAll("\\s+", ""));
+        if (hasInclude) {
+            for (String inc : def.getInclude()) whitelist.add(inc.replaceAll("\\s+", ""));
+        }
 
+        boolean hasExclude = !def.getExclude().isEmpty();
         Set<String> blacklist = new HashSet<>();
-        for (String ex : def.getExclude()) blacklist.add(ex.replaceAll("\\s+", ""));
+        if (hasExclude) {
+            for (String ex : def.getExclude()) blacklist.add(ex.replaceAll("\\s+", ""));
+        }
 
         Map<String, String> descMap = new HashMap<>(def.getDescriptions());
 
         String tsName = targetElement.getSimpleName().toString();
-        String content = generateTsForElement(targetElement, tsName, whitelist, blacklist, descMap);
-        routeOutput(targetElement, tsName, content, enumOutput, interfaceOutput);
+        String content = generateTsForElement(targetElement, tsName, whitelist, blacklist, hasInclude, hasExclude, descMap);
+        
+        boolean isGlobal = def.getGlobal() != null && !def.getGlobal().isBlank();
+        routeOutput(targetElement, tsName, content, isGlobal, enumOutput, interfaceOutput, globalInterfaceOutput);
     }
 
     /**
@@ -96,8 +106,8 @@ public class ExternalParser {
      */
     public void generateAutoTs(TypeElement targetElement, Map<String, String> enumOutput, Map<String, String> interfaceOutput) {
         String tsName = targetElement.getSimpleName().toString();
-        String content = generateTsForElement(targetElement, tsName, Collections.emptySet(), Collections.emptySet(), Collections.emptyMap());
-        routeOutput(targetElement, tsName, content, enumOutput, interfaceOutput);
+        String content = generateTsForElement(targetElement, tsName, Collections.emptySet(), Collections.emptySet(), false, false, Collections.emptyMap());
+        routeOutput(targetElement, tsName, content, false, enumOutput, interfaceOutput, null);
     }
 
     /**
@@ -108,10 +118,13 @@ public class ExternalParser {
      * @param content         The generated TypeScript block.
      * @param enumOutput      Map for enum declarations.
      * @param interfaceOutput Map for interface declarations.
+     * @param globalInterfaceOutput Map for global interface declarations.
      */
-    private void routeOutput(TypeElement targetElement, String tsName, String content, Map<String, String> enumOutput, Map<String, String> interfaceOutput) {
+    private void routeOutput(TypeElement targetElement, String tsName, String content, boolean isGlobal, Map<String, String> enumOutput, Map<String, String> interfaceOutput, Map<String, String> globalInterfaceOutput) {
         if (targetElement.getKind() == ElementKind.ENUM) {
             enumOutput.put(tsName, content);
+        } else if (isGlobal && globalInterfaceOutput != null) {
+            globalInterfaceOutput.put(tsName, content);
         } else {
             interfaceOutput.put(tsName, content);
         }
@@ -128,15 +141,16 @@ public class ExternalParser {
      * @param descMap       A map of custom TSDoc descriptions indexed by method/field signature.
      * @return The fully formed TypeScript block.
      */
-    private String generateTsForElement(TypeElement targetElement, String tsName, Set<String> whitelist, Set<String> blacklist, Map<String, String> descMap) {
+    private String generateTsForElement(TypeElement targetElement, String tsName, Set<String> whitelist, Set<String> blacklist, boolean hasWhitelist, boolean hasBlacklist, Map<String, String> descMap) {
         StringBuilder tsDefinitions = new StringBuilder();
         boolean isEnum = targetElement.getKind() == ElementKind.ENUM;
 
         Set<String> activeBlacklist = new HashSet<>(blacklist);
-        if (whitelist.isEmpty() && targetElement.getKind() == ElementKind.RECORD) {
+        if (!hasWhitelist && targetElement.getKind() == ElementKind.RECORD) {
             activeBlacklist.add("hashCode()");
             activeBlacklist.add("equals(Object)");
             activeBlacklist.add("toString()");
+            hasBlacklist = true;
         }
 
         String fqn = targetElement.getQualifiedName().toString();
@@ -180,13 +194,16 @@ public class ExternalParser {
             String name = enclosed.getSimpleName().toString();
             String signature = getSignature(enclosed);
 
-            if (!whitelist.isEmpty() && !whitelist.contains(signature) && !whitelist.contains(name)) {
-                classBlockedMembers.add(name);
-                continue;
-            }
-            if (activeBlacklist.contains(signature) || activeBlacklist.contains(name)) {
-                classBlockedMembers.add(name);
-                continue;
+            if (hasWhitelist) {
+                if (!whitelist.contains(signature) && !whitelist.contains(name)) {
+                    classBlockedMembers.add(name);
+                    continue;
+                }
+            } else if (hasBlacklist) {
+                if (activeBlacklist.contains(signature) || activeBlacklist.contains(name)) {
+                    classBlockedMembers.add(name);
+                    continue;
+                }
             }
 
             String tsDescription = descMap.getOrDefault(signature, descMap.getOrDefault(name, ""));
