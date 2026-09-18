@@ -88,6 +88,15 @@ public class ProcessorContext {
     }
 
     /**
+     * Retrieves the compiler options passed via {@code -Akey=value} arguments.
+     *
+     * @return An unmodifiable map of option keys to values.
+     */
+    public java.util.Map<String, String> getOptions() {
+        return env.getOptions();
+    }
+
+    /**
      * Emits a compilation error. This will typically halt the build process.
      *
      * @param message The error message to display in the compiler output.

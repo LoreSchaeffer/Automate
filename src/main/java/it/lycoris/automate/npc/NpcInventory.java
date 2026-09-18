@@ -1,7 +1,5 @@
 package it.lycoris.automate.npc;
 
-import it.lycoris.automate.processor.annotation.ScriptExposed;
-import it.lycoris.automate.processor.annotation.ScriptWrapper;
 import it.unimi.dsi.fastutil.ints.Int2ObjectArrayMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import net.minecraft.CrashReport;
@@ -28,7 +26,7 @@ import net.minecraft.world.item.ItemStack;
 
 import java.util.Map;
 import java.util.function.Predicate;
-@ScriptWrapper
+
 public class NpcInventory implements Container, Nameable {
     public static final int INVENTORY_SIZE = 36;
     public static final int SELECTION_SIZE = 9;
@@ -172,7 +170,6 @@ public class NpcInventory implements Container, Nameable {
         return NOT_FOUND_INDEX;
     }
 
-    @ScriptExposed(exposed = false)
     public void tick() {
         for (int i = 0; i < this.items.size(); i++) {
             ItemStack itemStack = this.getItem(i);
@@ -288,7 +285,6 @@ public class NpcInventory implements Container, Nameable {
     }
 
     @Override
-    @ScriptExposed(exposed = false)
     public ItemStack removeItemNoUpdate(final int slot) {
         if (slot < this.items.size()) {
             ItemStack itemStack = this.items.get(slot);
@@ -314,7 +310,6 @@ public class NpcInventory implements Container, Nameable {
         if (equipmentSlot != null) this.npc.entity().setItemSlot(equipmentSlot, itemStack);
     }
 
-    @ScriptExposed(exposed = false)
     public ListTag save(RegistryOps<Tag> ops) {
         ListTag listTag = new ListTag();
 
@@ -334,7 +329,6 @@ public class NpcInventory implements Container, Nameable {
         return listTag;
     }
 
-    @ScriptExposed(exposed = false)
     public void load(ListTag listTag, RegistryOps<Tag> ops) {
         this.clearContent();
 
@@ -406,7 +400,6 @@ public class NpcInventory implements Container, Nameable {
     }
 
     @Override
-    @ScriptExposed(exposed = false)
     public void setChanged() {
         this.timesChanged++;
     }
@@ -416,7 +409,6 @@ public class NpcInventory implements Container, Nameable {
     }
 
     @Override
-    @ScriptExposed(exposed = false)
     public boolean stillValid(final Player player) {
         return true;
     }
@@ -456,7 +448,6 @@ public class NpcInventory implements Container, Nameable {
     }
 
     @Override
-    @ScriptExposed(exposed = false)
     public void clearContent() {
         this.items.clear();
         for (EquipmentSlot slot : EQUIPMENT_SLOT_MAPPING.values()) {
@@ -464,7 +455,6 @@ public class NpcInventory implements Container, Nameable {
         }
     }
 
-    @ScriptExposed(exposed = false)
     public void fillStackedContents(final StackedItemContents contents) {
         for (ItemStack itemStack : this.items) {
             contents.accountSimpleStack(itemStack);

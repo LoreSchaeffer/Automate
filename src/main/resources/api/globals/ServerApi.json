@@ -1,0 +1,4 @@
+{
+  "target": "it.lycoris.automate.script.api.ServerApi",
+  "global": "Server"
+}

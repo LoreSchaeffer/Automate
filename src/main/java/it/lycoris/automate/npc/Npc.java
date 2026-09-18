@@ -3,8 +3,6 @@ package it.lycoris.automate.npc;
 import com.google.common.base.Preconditions;
 import it.lycoris.automate.Automate;
 import it.lycoris.automate.data.NpcData;
-import it.lycoris.automate.processor.annotation.ScriptExposed;
-import it.lycoris.automate.processor.annotation.ScriptWrapper;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -52,7 +50,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
-@ScriptWrapper
 public class Npc {
     private final NpcData data;
     private Mannequin entity;
@@ -98,7 +95,6 @@ public class Npc {
         this.load(data.data());
     }
 
-    @ScriptExposed(exposed = false)
     public static void initEntityStats(Mannequin entity) {
         if (entity.getAttribute(Attributes.MOVEMENT_SPEED) != null) Objects.requireNonNull(entity.getAttribute(Attributes.MOVEMENT_SPEED)).setBaseValue(0.1);
         if (entity.getAttribute(Attributes.ATTACK_DAMAGE) != null) Objects.requireNonNull(entity.getAttribute(Attributes.ATTACK_DAMAGE)).setBaseValue(1.0);
@@ -110,7 +106,6 @@ public class Npc {
 
     /* ==== SYSTEMS ==== */
 
-    @ScriptExposed(exposed = false)
     public void tick() {
         if (this.entity.isDeadOrDying()) {
             if (this.entity.deathTime >= 19) respawn();
@@ -129,7 +124,6 @@ public class Npc {
         this.tickMovement();
     }
 
-    @ScriptExposed(exposed = false)
     public void respawn() {
         ServerLevel level = level();
 
@@ -175,7 +169,6 @@ public class Npc {
         }
     }
 
-    @ScriptExposed(exposed = false)
     @SuppressWarnings("resource")
     public void onDeath(DamageSource source) {
         if (this.showDeathMessage && this.level().getGameRules().get(GameRules.SHOW_DEATH_MESSAGES)) {
@@ -207,7 +200,6 @@ public class Npc {
 
     /* ==== DATA PERSISTENCE ==== */
 
-    @ScriptExposed(exposed = false)
     @SuppressWarnings("resource")
     public void save(CompoundTag tag) {
         RegistryOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, level().registryAccess());
@@ -221,7 +213,6 @@ public class Npc {
         if (this.respawnPos != null) tag.putLong("respawnPos", this.respawnPos.asLong());
     }
 
-    @ScriptExposed(exposed = false)
     @SuppressWarnings("resource")
     public void load(CompoundTag tag) {
         if (tag == null || tag.isEmpty()) return;
@@ -247,12 +238,10 @@ public class Npc {
         return this.data;
     }
 
-    @ScriptExposed(exposed = false)
     public LivingEntity entity() {
         return this.entity;
     }
 
-    @ScriptExposed(exposed = false)
     public void setEntity(@NotNull Mannequin entity) {
         Preconditions.checkNotNull(entity, "entity");
         this.entity = entity;
@@ -302,7 +291,6 @@ public class Npc {
         this.entity.die(source);
     }
 
-    @ScriptExposed(exposed = false)
     public RandomSource getRandom() {
         return this.entity.getRandom();
     }

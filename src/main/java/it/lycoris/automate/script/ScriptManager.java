@@ -1,12 +1,9 @@
 package it.lycoris.automate.script;
 
+import it.lycoris.automate.Automate;
 import it.lycoris.automate.script.api.AutomateGlobalsRegistry;
-import it.lycoris.automate.script.api.ScriptApi;
-import net.fabricmc.loader.api.FabricLoader;
 import org.mozilla.javascript.Context;
-import org.mozilla.javascript.Function;
 import org.mozilla.javascript.Scriptable;
-import org.mozilla.javascript.ScriptableObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,8 +19,9 @@ import java.util.stream.Stream;
 
 public class ScriptManager {
     private static final Logger LOG = LoggerFactory.getLogger(ScriptManager.class);
-    private static final Path SCRIPTS_DIR = FabricLoader.getInstance().getGameDir().resolve("automate").resolve("scripts");
+    private static final Path SCRIPTS_DIR = Automate.MOD_DIR.resolve("scripts");
     private static final Map<String, Scriptable> SCRIPT_SCOPES = new ConcurrentHashMap<>();
+    private static final SecureWrapFactory SECURE_WRAP_FACTORY = new SecureWrapFactory();
     private static Scriptable sharedScope;
 
     public static void init() {
@@ -35,6 +33,7 @@ public class ScriptManager {
             }
 
             try (Context ctx = Context.enter()) {
+                ctx.setWrapFactory(SECURE_WRAP_FACTORY);
                 sharedScope = ctx.initStandardObjects();
                 AutomateGlobalsRegistry.registerAll(sharedScope);
             }
@@ -106,23 +105,10 @@ public class ScriptManager {
         return SCRIPT_SCOPES.keySet();
     }
 
-    public static void onServerTick() {
-        if (SCRIPT_SCOPES.isEmpty()) return;
-
-        try (Context ctx = Context.enter()) {
-            SCRIPT_SCOPES.forEach((scriptName, scope) -> {
-                try {
-                    Object funcObj = scope.get("onTick", scope);
-                    if (funcObj instanceof Function jsFunc) jsFunc.call(ctx, scope, scope, new Object[0]);
-                } catch (Exception e) {
-                    LOG.error("Error executing onTick for script '{}': {}", scriptName, e.getMessage());
-                }
-            });
-        }
-    }
 
     private static boolean loadScriptFile(Path file, String scriptName) {
         try (Context ctx = Context.enter()) {
+            ctx.setWrapFactory(SECURE_WRAP_FACTORY);
             String scriptContent = Files.readString(file);
 
             Scriptable scriptScope = ctx.newObject(sharedScope);

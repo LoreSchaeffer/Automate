@@ -1,33 +1,37 @@
 package it.lycoris.automate.processor.parser;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonSyntaxException;
 import it.lycoris.automate.processor.ProcessorContext;
-import it.lycoris.automate.processor.annotation.ScriptEvent;
-import it.lycoris.automate.processor.annotation.ScriptEvents;
 import it.lycoris.automate.processor.model.EventCategory;
+import it.lycoris.automate.processor.model.EventDefinitions;
 import it.lycoris.automate.processor.model.EventMethod;
 import it.lycoris.automate.processor.registry.TypeRegistry;
 import it.lycoris.automate.processor.util.DocUtils;
 import it.lycoris.automate.processor.util.NamingUtils;
-import it.lycoris.automate.processor.util.TypeUtils;
 
-import javax.annotation.processing.RoundEnvironment;
 import javax.lang.model.element.*;
 import javax.lang.model.type.DeclaredType;
-import javax.lang.model.type.MirroredTypeException;
 import javax.lang.model.type.TypeMirror;
+import java.io.IOException;
+import java.io.Reader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Extracts and models Fabric API Event classes.
  * <p>
- * Operates during Phase 3 (repositioned to run while Auto-Queue is active).
- * Iterates through classes annotated with {@code @ScriptEvent}, inspects their public static
- * {@code Event<?>} fields, and resolves the nested SAM (Single Abstract Method) interface
- * parameters to build a fully typed model for TypeScript and Java code generation.
+ * Operates during Phase 3. Reads the events.json configuration file to determine which
+ * classes contain public static {@code Event<?>} fields, and resolves the nested SAM
+ * (Single Abstract Method) interface parameters to build a fully typed model for
+ * TypeScript and Java code generation.
  */
 public class EventParser {
     private final TypeRegistry registry;
+    private final Gson gson = new Gson();
+    private static final String OPTION_KEY = "automate.exports.dir";
 
     /**
      * Initializes the EventParser with a reference to the central TypeRegistry.
@@ -40,66 +44,45 @@ public class EventParser {
     }
 
     /**
-     * Parses the current compilation round for {@code @ScriptEvent} annotations and builds the event models.
+     * Parses the configured events.json file and builds the event models.
      *
-     * @param roundEnv The AST round environment.
      * @return A categorized list of parsed event methods.
      */
-    public List<EventCategory> parse(RoundEnvironment roundEnv) {
-        java.util.Map<String, TypeMirror> eventTypeMap = new java.util.LinkedHashMap<>();
-        java.util.Map<String, java.util.Map<String, String[]>> eventOverrides = new java.util.HashMap<>();
-        // Safely extract Class<?> references from the annotations, deferring to TypeMirrors
-        for (Element element : roundEnv.getElementsAnnotatedWith(ScriptEvent.class)) {
-            ScriptEvent ann = element.getAnnotation(ScriptEvent.class);
-            if (ann == null) continue;
+    public List<EventCategory> parse() {
+        ProcessorContext context = ProcessorContext.getInstance();
+        String dirPath = context.getOptions().get(OPTION_KEY);
 
-            try {
-                ann.value();
-            } catch (MirroredTypeException e) {
-                TypeMirror tm = e.getTypeMirror();
-                String fqn = TypeUtils.getFqn(tm);
-                eventTypeMap.put(fqn, tm);
-                java.util.Map<String, String[]> overrides = new java.util.HashMap<>();
-                for (String override : ann.paramNames()) {
-                    String[] parts = override.split(":");
-                    if (parts.length == 2) {
-                        overrides.put(parts[0].trim(), parts[1].split(","));
-                    }
-                }
-                eventOverrides.put(fqn, overrides);
-            }
+        if (dirPath == null || dirPath.isBlank()) {
+            context.logWarning("Compiler option '" + OPTION_KEY + "' is not set. Skipping event parsing.");
+            return new ArrayList<>();
         }
 
-        for (Element element : roundEnv.getElementsAnnotatedWith(ScriptEvents.class)) {
-            ScriptEvents scriptEventsAnn = element.getAnnotation(ScriptEvents.class);
-            if (scriptEventsAnn == null) continue;
+        Path eventsFile = Path.of(dirPath).resolve("events.json");
+        if (!Files.isRegularFile(eventsFile)) {
+            context.logWarning("Events configuration file not found: " + eventsFile + ". Skipping event parsing.");
+            return new ArrayList<>();
+        }
 
-            for (ScriptEvent ann : scriptEventsAnn.value()) {
-                try {
-                    ann.value();
-                } catch (MirroredTypeException e) {
-                    TypeMirror tm = e.getTypeMirror();
-                    String fqn = TypeUtils.getFqn(tm);
-                    eventTypeMap.put(fqn, tm);
-                    java.util.Map<String, String[]> overrides = new java.util.HashMap<>();
-                    for (String override : ann.paramNames()) {
-                        String[] parts = override.split(":");
-                        if (parts.length == 2) {
-                            overrides.put(parts[0].trim(), parts[1].split(","));
-                        }
-                    }
-                    eventOverrides.put(fqn, overrides);
-                }
+        EventDefinitions definitions;
+        try (Reader reader = Files.newBufferedReader(eventsFile)) {
+            definitions = gson.fromJson(reader, EventDefinitions.class);
+            if (definitions == null || definitions.getEventClasses().isEmpty()) {
+                context.logWarning("Events configuration file is empty or missing 'eventClasses'.");
+                return new ArrayList<>();
             }
+        } catch (JsonSyntaxException | IOException e) {
+            context.logError("Failed to read events configuration: " + e.getMessage());
+            return new ArrayList<>();
         }
 
         List<EventCategory> categories = new ArrayList<>();
-        ProcessorContext context = ProcessorContext.getInstance();
 
-        for (TypeMirror tm : eventTypeMap.values()) {
-            java.util.Map<String, String[]> currentOverrides = eventOverrides.get(TypeUtils.getFqn(tm));
-            TypeElement classElement = (TypeElement) context.getTypes().asElement(tm);
-            if (classElement == null) continue;
+        for (String classNameFqn : definitions.getEventClasses()) {
+            TypeElement classElement = context.getElements().getTypeElement(classNameFqn);
+            if (classElement == null) {
+                context.logError("Event target class not found on classpath: '" + classNameFqn + "'.");
+                continue;
+            }
 
             // Generate Category Name (e.g., ServerTickEvents -> serverTickEvents)
             String categoryClassName = classElement.getSimpleName().toString();
@@ -137,21 +120,12 @@ public class EventParser {
                                     java.util.Set<String> existingNames = new java.util.HashSet<>();
 
                                     java.util.List<? extends VariableElement> params = sam.getParameters();
-                                    String[] manualParams = currentOverrides != null ? currentOverrides.get(methodName) : null;
-                                    boolean hasValidOverride = manualParams != null && manualParams.length == params.size();
 
-                                    for (int i = 0; i < params.size(); i++) {
-                                        VariableElement p = params.get(i);
+                                    for (VariableElement p : params) {
                                         if (!first) sig.append(", ");
                                         TypeMirror paramType = p.asType();
 
-                                        String paramName;
-                                        if (hasValidOverride) {
-                                            paramName = manualParams[i].trim();
-                                        } else {
-                                            paramName = NamingUtils.generateSemanticParamName(paramType, p.getSimpleName().toString(), existingNames);
-                                        }
-
+                                        String paramName = NamingUtils.generateSemanticParamName(paramType, p.getSimpleName().toString(), existingNames);
                                         paramName = NamingUtils.sanitizeTsIdentifier(paramName);
 
                                         // Ask the registry to translate the Java type to TS

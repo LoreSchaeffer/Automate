@@ -1,0 +1,28 @@
+{
+  "eventClasses": [
+    "net.fabricmc.fabric.api.event.lifecycle.v1.ServerBlockEntityEvents",
+    "net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents",
+    "net.fabricmc.fabric.api.event.lifecycle.v1.CommonLifecycleEvents",
+    "net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents",
+    "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents",
+    "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents",
+    "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents",
+    "net.fabricmc.fabric.api.entity.event.v1.effect.ServerMobEffectEvents",
+    "net.fabricmc.fabric.api.entity.event.v1.EntityElytraEvents",
+    "net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents",
+    "net.fabricmc.fabric.api.entity.event.v1.ServerEntityCombatEvents",
+    "net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents",
+    "net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents",
+    "net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents",
+    "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents",
+    "net.fabricmc.fabric.api.event.player.PlayerPickItemEvents",
+    "net.fabricmc.fabric.api.networking.v1.ClientboundConfigurationChannelEvents",
+    "net.fabricmc.fabric.api.networking.v1.ClientboundPlayChannelEvents",
+    "net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents",
+    "net.fabricmc.fabric.api.networking.v1.ServerConfigurationConnectionEvents",
+    "net.fabricmc.fabric.api.networking.v1.ServerLoginConnectionEvents",
+    "net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents",
+    "net.fabricmc.fabric.api.message.v1.ServerMessageDecoratorEvent",
+    "net.fabricmc.fabric.api.message.v1.ServerMessageEvents"
+  ]
+}

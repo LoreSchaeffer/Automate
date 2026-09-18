@@ -1,8 +1,6 @@
 package it.lycoris.automate.processor.util;
 
 import it.lycoris.automate.processor.ProcessorContext;
-import it.lycoris.automate.processor.annotation.ScriptExposed;
-
 import javax.lang.model.element.Element;
 
 /**
@@ -16,20 +14,6 @@ public final class DocUtils {
 
     private DocUtils() {
     }
-
-    /**
-     * Extracts the description for an element, preferring the explicit {@link ScriptExposed#tsDescription()}
-     * annotation value, and falling back to the native Javadoc comment if none is provided.
-     *
-     * @param element    The AST element to extract documentation from.
-     * @param exposedAnn The ScriptExposed annotation present on the element (may be null).
-     * @return The description string, or an empty string if neither is found.
-     */
-    public static String extractDescription(Element element, ScriptExposed exposedAnn) {
-        if (exposedAnn != null && !exposedAnn.tsDescription().isBlank()) return exposedAnn.tsDescription();
-        return extractJavadoc(element);
-    }
-
     /**
      * Extracts the raw Javadoc comment for an element directly from the compiler's {@code Elements} utility.
      *

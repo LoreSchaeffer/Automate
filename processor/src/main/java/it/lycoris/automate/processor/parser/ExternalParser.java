@@ -1,27 +1,25 @@
 package it.lycoris.automate.processor.parser;
 
 import it.lycoris.automate.processor.ProcessorContext;
-import it.lycoris.automate.processor.annotation.ExternalType;
-import it.lycoris.automate.processor.annotation.ExternalTypes;
+import it.lycoris.automate.processor.model.ExternalTypeDefinition;
 import it.lycoris.automate.processor.registry.TypeRegistry;
 import it.lycoris.automate.processor.util.DocUtils;
 import it.lycoris.automate.processor.util.TypeUtils;
 
-import javax.annotation.processing.RoundEnvironment;
 import javax.lang.model.element.*;
-import javax.lang.model.type.MirroredTypeException;
 import javax.lang.model.type.TypeMirror;
 import java.util.*;
 
 /**
  * Handles the generation of TypeScript definitions for native Java classes, both manual
- * (via {@code @ExternalType}) and automatic (via the Auto-Queue mechanism).
+ * (via JSON export definitions) and automatic (via the Auto-Queue mechanism).
  * <p>
  * Used in Phase 2 for explicit definitions (respecting blacklists and custom descriptions),
- * and in Phase 7 to resolve "Ghost Types" discovered by the Auto-Queue.
+ * and in Phase 5 to resolve "Ghost Types" discovered by the Auto-Queue.
  */
 public class ExternalParser {
     private final TypeRegistry registry;
+    private final Map<String, Set<String>> blockedMembers = new HashMap<>();
 
     /**
      * Initializes the ExternalParser with a reference to the central TypeRegistry.
@@ -34,89 +32,94 @@ public class ExternalParser {
     }
 
     /**
-     * Phase 2 Entrypoint: Scans for explicit {@code @ExternalType} annotations and generates their TypeScript representations.
+     * Returns the accumulated map of blocked members for security registry generation.
      *
-     * @param roundEnv The AST round environment.
-     * @return The concatenated TypeScript interface block.
+     * @return A map where the key is the FQN of the class, and the value is the set of blocked member names.
      */
-    public String parseAndGenerateTs(RoundEnvironment roundEnv) {
-        StringBuilder tsDefinitions = new StringBuilder();
-
-        for (Element element : roundEnv.getElementsAnnotatedWith(ExternalType.class)) {
-            ExternalType ann = element.getAnnotation(ExternalType.class);
-            if (ann != null) processExternalType(ann, tsDefinitions);
-        }
-
-        for (Element element : roundEnv.getElementsAnnotatedWith(ExternalTypes.class)) {
-            ExternalTypes ann = element.getAnnotation(ExternalTypes.class);
-            if (ann == null) continue;
-
-            for (ExternalType type : ann.value()) {
-                processExternalType(type, tsDefinitions);
-            }
-        }
-
-        return tsDefinitions.toString();
+    public Map<String, Set<String>> getBlockedMembers() {
+        return blockedMembers;
     }
 
     /**
-     * Evaluates a single manual {@code @ExternalType} annotation, resolving the target class
-     * and processing its explicit blacklist ({@code exclude}) and custom docs ({@code descriptions}).
+     * Phase 2 Entrypoint: Processes JSON-based export definitions and routes their TypeScript
+     * representations into the appropriate categorized output maps.
      *
-     * @param ann           The annotation instance.
-     * @param tsDefinitions The string builder to append the result to.
+     * @param definitions     The list of parsed export definitions from JSON files.
+     * @param enumOutput      Map to collect generated enum type declarations, keyed by type name.
+     * @param interfaceOutput Map to collect generated interface declarations, keyed by type name.
      */
-    private void processExternalType(ExternalType ann, StringBuilder tsDefinitions) {
-        ProcessorContext context = ProcessorContext.getInstance();
-        TypeMirror targetTypeMirror = null;
-
-        try {
-            ann.target();
-        } catch (MirroredTypeException e) {
-            targetTypeMirror = e.getTypeMirror();
+    public void parseAndGenerateTs(List<ExternalTypeDefinition> definitions, Map<String, String> enumOutput, Map<String, String> interfaceOutput) {
+        for (ExternalTypeDefinition def : definitions) {
+            processDefinition(def, enumOutput, interfaceOutput);
         }
+    }
 
-        TypeElement targetElement = (TypeElement) context.getTypes().asElement(targetTypeMirror);
-        if (targetElement == null) return;
+    /**
+     * Evaluates a single JSON export definition, resolving the target class by FQN
+     * and processing its whitelist, blacklist, and custom descriptions.
+     *
+     * @param def             The parsed export definition.
+     * @param enumOutput      Map to collect generated enum type declarations.
+     * @param interfaceOutput Map to collect generated interface declarations.
+     */
+    private void processDefinition(ExternalTypeDefinition def, Map<String, String> enumOutput, Map<String, String> interfaceOutput) {
+        ProcessorContext context = ProcessorContext.getInstance();
 
-        String[] includes = ann.include();
-        String[] excludes = ann.exclude();
-
-        if (includes.length > 0 && excludes.length > 0) {
-            context.logError("@ExternalType cannot have both 'include' and 'exclude' populated simultaneously.", targetElement);
+        TypeElement targetElement = context.getElements().getTypeElement(def.getTarget());
+        if (targetElement == null) {
+            context.logError("Export target type not found on classpath: '" + def.getTarget() + "'.");
             return;
         }
 
         Set<String> whitelist = new HashSet<>();
-        for (String inc : includes) whitelist.add(inc.replaceAll("\\s+", ""));
+        for (String inc : def.getInclude()) whitelist.add(inc.replaceAll("\\s+", ""));
 
         Set<String> blacklist = new HashSet<>();
-        for (String ex : excludes) blacklist.add(ex.replaceAll("\\s+", ""));
+        for (String ex : def.getExclude()) blacklist.add(ex.replaceAll("\\s+", ""));
 
-        Map<String, String> descMap = new HashMap<>();
-        for (String desc : ann.descriptions()) {
-            String[] parts = desc.split(":", 2);
-            if (parts.length == 2) descMap.put(parts[0].replaceAll("\\s+", ""), parts[1].trim());
-        }
+        Map<String, String> descMap = new HashMap<>(def.getDescriptions());
 
-        tsDefinitions.append(generateTsForElement(targetElement, targetElement.getSimpleName().toString(), whitelist, blacklist, descMap));
+        String tsName = targetElement.getSimpleName().toString();
+        String content = generateTsForElement(targetElement, tsName, whitelist, blacklist, descMap);
+        routeOutput(targetElement, tsName, content, enumOutput, interfaceOutput);
     }
 
     /**
-     * Phase 7 Entrypoint: Generates TypeScript definitions for an Auto-Queued type.
+     * Phase 5 Entrypoint: Generates TypeScript definitions for an Auto-Queued type.
      * <p>
      * Because this is an automated "Ghost Type", no blacklist or custom descriptions are applied.
      * The type is emitted as a shallow, one-level-deep representation of the native Java structure.
      *
-     * @param targetElement The AST element of the enqueued type.
-     * @return The generated TypeScript definition string.
+     * @param targetElement   The AST element of the enqueued type.
+     * @param enumOutput      Map to collect generated enum type declarations.
+     * @param interfaceOutput Map to collect generated interface declarations.
      */
-    public String generateAutoTs(TypeElement targetElement) {
-        return generateTsForElement(targetElement, targetElement.getSimpleName().toString(), Collections.emptySet(), Collections.emptySet(), Collections.emptyMap());
+    public void generateAutoTs(TypeElement targetElement, Map<String, String> enumOutput, Map<String, String> interfaceOutput) {
+        String tsName = targetElement.getSimpleName().toString();
+        String content = generateTsForElement(targetElement, tsName, Collections.emptySet(), Collections.emptySet(), Collections.emptyMap());
+        routeOutput(targetElement, tsName, content, enumOutput, interfaceOutput);
+    }
+
+    /**
+     * Routes generated TypeScript content into the appropriate output map based on the element kind.
+     *
+     * @param targetElement   The AST element.
+     * @param tsName          The TypeScript type name (used as the map key for sorting).
+     * @param content         The generated TypeScript block.
+     * @param enumOutput      Map for enum declarations.
+     * @param interfaceOutput Map for interface declarations.
+     */
+    private void routeOutput(TypeElement targetElement, String tsName, String content, Map<String, String> enumOutput, Map<String, String> interfaceOutput) {
+        if (targetElement.getKind() == ElementKind.ENUM) {
+            enumOutput.put(tsName, content);
+        } else {
+            interfaceOutput.put(tsName, content);
+        }
     }
 
     /**
      * Core emission engine: Iterates through the members of a Java class and generates a TypeScript interface.
+     * Also accumulates the effective blocked set for the security registry.
      *
      * @param targetElement The target Java class AST node.
      * @param tsName        The desired TypeScript interface name.
@@ -128,6 +131,16 @@ public class ExternalParser {
     private String generateTsForElement(TypeElement targetElement, String tsName, Set<String> whitelist, Set<String> blacklist, Map<String, String> descMap) {
         StringBuilder tsDefinitions = new StringBuilder();
         boolean isEnum = targetElement.getKind() == ElementKind.ENUM;
+
+        Set<String> activeBlacklist = new HashSet<>(blacklist);
+        if (whitelist.isEmpty() && targetElement.getKind() == ElementKind.RECORD) {
+            activeBlacklist.add("hashCode()");
+            activeBlacklist.add("equals(Object)");
+            activeBlacklist.add("toString()");
+        }
+
+        String fqn = targetElement.getQualifiedName().toString();
+        Set<String> classBlockedMembers = blockedMembers.computeIfAbsent(fqn, k -> new HashSet<>());
 
         // Class-level Javadoc
         String classDoc = DocUtils.extractJavadoc(targetElement);
@@ -167,8 +180,14 @@ public class ExternalParser {
             String name = enclosed.getSimpleName().toString();
             String signature = getSignature(enclosed);
 
-            if (!whitelist.isEmpty() && !whitelist.contains(signature) && !whitelist.contains(name)) continue;
-            if (blacklist.contains(signature) || blacklist.contains(name)) continue;
+            if (!whitelist.isEmpty() && !whitelist.contains(signature) && !whitelist.contains(name)) {
+                classBlockedMembers.add(name);
+                continue;
+            }
+            if (activeBlacklist.contains(signature) || activeBlacklist.contains(name)) {
+                classBlockedMembers.add(name);
+                continue;
+            }
 
             String tsDescription = descMap.getOrDefault(signature, descMap.getOrDefault(name, ""));
 

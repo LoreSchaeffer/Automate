@@ -1,7 +1,6 @@
 package it.lycoris.automate.script.api;
 
 import it.lycoris.automate.Automate;
-import it.lycoris.automate.processor.annotation.ScriptGlobal;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 
@@ -10,7 +9,6 @@ import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-@ScriptGlobal("ServerScheduler")
 public class SchedulerApi {
     private static final Map<Integer, SyncTask> syncTasks = new ConcurrentHashMap<>();
     private static final AtomicInteger taskIdCounter = new AtomicInteger(0);

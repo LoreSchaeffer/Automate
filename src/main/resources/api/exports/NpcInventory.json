@@ -1,0 +1,12 @@
+{
+  "target": "it.lycoris.automate.npc.NpcInventory",
+  "exclude": [
+    "tick",
+    "removeItemNoUpdate",
+    "save",
+    "load",
+    "stillValid",
+    "clearContent",
+    "fillStackedContents"
+  ]
+}

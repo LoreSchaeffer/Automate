@@ -24,7 +24,8 @@ loom {
 
 
 repositories {
-
+    maven { url 'https://maven.wispforest.io/releases/' }
+    maven { url 'https://jitpack.io' }
 }
 
 dependencies {
@@ -32,6 +33,10 @@ dependencies {
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+    annotationProcessor "io.wispforest:owo-lib:${project.owo_version}"
+    implementation "io.wispforest:owo-lib:${project.owo_version}"
+    include "io.wispforest:owo-sentinel:${project.owo_version}"
 
     compileOnly project(':processor')
     annotationProcessor project(':processor')
@@ -69,7 +74,18 @@ java {
     withSourcesJar()
 }
 
+compileJava {
+    options.compilerArgs += [
+            "-Aautomate.exports.dir=${file('src/main/resources/api').absolutePath}"
+    ]
+}
+
+processResources {
+    exclude 'api/**'
+}
+
 jar {
+    exclude 'api/**'
     from("LICENSE") {
         rename { "${it}_${project.archives_base_name}" }
     }

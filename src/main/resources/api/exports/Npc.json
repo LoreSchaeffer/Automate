@@ -1,0 +1,14 @@
+{
+  "target": "it.lycoris.automate.npc.Npc",
+  "exclude": [
+    "initEntityStats",
+    "tick",
+    "respawn",
+    "onDeath",
+    "save",
+    "load",
+    "entity",
+    "setEntity",
+    "getRandom"
+  ]
+}

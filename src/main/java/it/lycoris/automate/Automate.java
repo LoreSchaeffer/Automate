@@ -4,6 +4,7 @@ import com.google.common.base.Preconditions;
 import com.mojang.brigadier.CommandDispatcher;
 import it.lycoris.automate.commands.AScriptCommand;
 import it.lycoris.automate.commands.NpcCommand;
+import it.lycoris.automate.config.AutomateConfig;
 import it.lycoris.automate.data.NpcSavedData;
 import it.lycoris.automate.mixin.MobAccessor;
 import it.lycoris.automate.npc.Npc;
@@ -14,6 +15,7 @@ import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.Registry;
@@ -36,6 +38,8 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Map;
 import java.util.UUID;
@@ -44,6 +48,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class Automate implements ModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger(Automate.class);
     public static final String MODID = "automate";
+    public static final Path MOD_DIR = FabricLoader.getInstance().getGameDir().resolve("automate");
+    public static final AutomateConfig CONFIG = AutomateConfig.createAndLoad();
     public static final TicketType NPC_TICKET = Registry.register(BuiltInRegistries.TICKET_TYPE, Identifier.fromNamespaceAndPath(MODID, "npc_ticket"), new TicketType(0l, 14));
     private static MinecraftServer server = null;
     private static final Map<UUID, Npc> ACTIVE_NPCS = new ConcurrentHashMap<>();
@@ -51,6 +57,14 @@ public class Automate implements ModInitializer {
     @Override
     @SuppressWarnings("resource")
     public void onInitialize() {
+        if (!Files.exists(MOD_DIR)) {
+            try {
+                Files.createDirectories(MOD_DIR);
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to create Automate mod directory: " + MOD_DIR, e);
+            }
+        }
+
         CommandRegistrationCallback.EVENT.register((dispatcher, ctx, _) -> registerCommands(dispatcher, ctx));
 
         ServerLifecycleEvents.SERVER_STARTING.register(server -> {
@@ -88,8 +102,6 @@ public class Automate implements ModInitializer {
                 ));
             }
         });
-
-        ServerTickEvents.END_SERVER_TICK.register(_ -> ScriptManager.onServerTick());
 
         ServerTickEvents.END_LEVEL_TICK.register(level -> ACTIVE_NPCS.values().forEach(npc -> {
             if (npc.level() != level) return;

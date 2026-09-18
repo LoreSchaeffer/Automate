@@ -26,41 +26,6 @@ public class TsGenerator {
     }
 
     /**
-     * Generates a TypeScript interface representing a {@code @ScriptWrapper} or {@code @ScriptGlobal} class.
-     *
-     * @param model The fully parsed wrapper model.
-     * @return The complete TypeScript interface string.
-     */
-    public String generateWrapperInterface(WrapperClass model) {
-        StringBuilder ts = new StringBuilder();
-        ts.append("declare interface ").append(model.wrapperName()).append(" {\n");
-
-        for (WrapperField field : model.fields()) {
-            DocUtils.appendTsDoc(ts, "    ", field.tsDescription());
-            ts.append("    ");
-            if (field.isFinal()) ts.append("readonly ");
-            ts.append(field.name()).append(": ").append(registry.getTsType(field.type())).append(";\n");
-        }
-
-        for (WrapperMethod method : model.methods()) {
-            DocUtils.appendTsDoc(ts, "    ", method.tsDescription());
-            ts.append("    ").append(method.name()).append("(");
-
-            for (int i = 0; i < method.params().size(); i++) {
-                WrapperParam param = method.params().get(i);
-                String safeName = it.lycoris.automate.processor.util.NamingUtils.sanitizeTsIdentifier(param.name());
-                ts.append(safeName).append(": ").append(registry.getTsType(param.type()));
-                if (i < method.params().size() - 1) ts.append(", ");
-            }
-
-            ts.append("): ").append(registry.getTsType(method.returnType())).append(";\n");
-        }
-
-        ts.append("}\n\n");
-        return ts.toString();
-    }
-
-    /**
      * Generates the {@code EventsApi} TypeScript interface for script autocompletion.
      * <p>
      * Emits a nested object structure (Categories -> Events) matching the behavior of the Java proxy.
