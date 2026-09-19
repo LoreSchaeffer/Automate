@@ -2,6 +2,7 @@ package it.lycoris.automate;
 
 import com.google.common.base.Preconditions;
 import com.mojang.brigadier.CommandDispatcher;
+import io.wispforest.owo.config.Option;
 import it.lycoris.automate.commands.AScriptCommand;
 import it.lycoris.automate.commands.NpcCommand;
 import it.lycoris.automate.config.AutomateConfig;
@@ -44,6 +45,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 public class Automate implements ModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger(Automate.class);
@@ -158,6 +160,13 @@ public class Automate implements ModInitializer {
 
     public static void broadcastSystemMessage(Component component) {
         server.getPlayerList().broadcastSystemMessage(component, false);
+    }
+
+    public static <T> void registerConfigObserver(Option.Key key, Class<T> type, Consumer<T> observer) {
+        Option<T> option = CONFIG.optionForKey(key);
+        if (option == null) throw new IllegalStateException("Option for key '" + key + "' is invalid");
+        if (!type.isAssignableFrom(option.value().getClass())) throw new IllegalStateException("Option for key '" + key + "' is not of type " + type.getName());
+        option.observe(observer);
     }
 
     private void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext ctx) {
