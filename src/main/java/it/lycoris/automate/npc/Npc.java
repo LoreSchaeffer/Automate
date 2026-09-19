@@ -2,7 +2,10 @@ package it.lycoris.automate.npc;
 
 import com.google.common.base.Preconditions;
 import it.lycoris.automate.Automate;
-import it.lycoris.automate.data.NpcData;
+import it.lycoris.automate.npc.data.NpcData;
+import it.lycoris.automate.npc.exception.NpcSpawnDuplicateUuidException;
+import it.lycoris.automate.npc.exception.NpcSpawnException;
+import it.lycoris.automate.npc.exception.NpcSpawnInvalidPositionException;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -15,6 +18,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket;
 import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
@@ -37,6 +41,7 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.phys.AABB;
@@ -49,19 +54,21 @@ import org.jetbrains.annotations.Nullable;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 public class Npc {
+    public static final Pattern ID_PATTERN = Pattern.compile("^[a-z0-9_]+$");
     private final NpcData data;
     private Mannequin entity;
+    private final NpcManager npcManager;
     private final NpcNavigator navigator;
-
     private final NpcInventory inventory;
 
-    private boolean canPickupItems = true;
-    private boolean isCreative = false;
-    private boolean showDeathMessage = true;
-    private boolean chunkLoading = true;
-    private boolean isInvisibleToMobs = true;
+    private boolean canPickupItems;
+    private boolean isCreative;
+    private boolean showDeathMessage;
+    private boolean chunkLoading;
+    private boolean isInvisibleToMobs;
 
     private BlockPos respawnPos;
     private ChunkPos lastChunkPos = null;
@@ -83,16 +90,33 @@ public class Npc {
     private boolean isSneaking = false;
     private boolean isSprinting = false;
 
-    public Npc(@NotNull NpcData data, @NotNull Mannequin entity) {
-        Preconditions.checkNotNull(data, "data");
-        Preconditions.checkNotNull(entity, "entity");
-
+    private Npc(
+            NpcData data,
+            Mannequin entity,
+            boolean canPickupItems,
+            boolean isCreative,
+            boolean chunkLoading,
+            boolean invisibleToMobs,
+            boolean showDeathMessage
+    ) {
         this.data = data;
         this.entity = entity;
+        this.npcManager = Automate.getNpcManager();
+
+        this.canPickupItems = canPickupItems;
+        this.isCreative = isCreative;
+        this.chunkLoading = chunkLoading;
+        this.isInvisibleToMobs = invisibleToMobs;
+        this.showDeathMessage = showDeathMessage;
+
         this.inventory = new NpcInventory(this);
         this.navigator = new NpcNavigator(this);
 
         this.load(data.data());
+    }
+
+    public Npc(NpcData data, Mannequin entity) {
+        this(data, entity, true, false, true, true, true);
     }
 
     public static void initEntityStats(Mannequin entity) {
@@ -135,7 +159,7 @@ public class Npc {
         this.miningProgress = 0.0f;
         this.lastMiningStage = -1;
 
-        BlockPos spawn = this.respawnPos != null ? this.respawnPos : this.data.pos();
+        BlockPos spawn = this.respawnPos != null ? this.respawnPos : BlockPos.containing(this.data.pos().x(), this.data.pos().y(), this.data.pos().z());
 
         CompoundTag tag = new CompoundTag();
         tag.putString("id", BuiltInRegistries.ENTITY_TYPE.getKey(this.entity.getType()).toString());
@@ -177,14 +201,13 @@ public class Npc {
         }
     }
 
-    @SuppressWarnings("resource")
     private void updateChunkLoading() {
-        int simulationDistance = Automate.getServer().getPlayerList().getSimulationDistance();
+        NpcManager manager = this.npcManager;
         ServerLevel level = level();
 
         if (!this.chunkLoading) {
             if (this.lastChunkPos != null) {
-                level.getChunkSource().removeTicketWithRadius(Automate.NPC_TICKET, this.lastChunkPos, simulationDistance);
+                manager.unloadChunks(level, this.lastChunkPos);
                 this.lastChunkPos = null;
             }
             return;
@@ -192,8 +215,8 @@ public class Npc {
 
         ChunkPos currentChunk = this.entity.chunkPosition();
         if (this.lastChunkPos == null || !this.lastChunkPos.equals(currentChunk)) {
-            if (this.lastChunkPos != null) level.getChunkSource().removeTicketWithRadius(Automate.NPC_TICKET, this.lastChunkPos, simulationDistance);
-            level.getChunkSource().addTicketWithRadius(Automate.NPC_TICKET, currentChunk, simulationDistance);
+            if (this.lastChunkPos != null) manager.unloadChunks(level, this.lastChunkPos);
+            manager.loadChunks(level, currentChunk);
             this.lastChunkPos = currentChunk;
         }
     }
@@ -228,7 +251,7 @@ public class Npc {
         this.isCreative = tag.getBooleanOr("isCreative", false);
         this.chunkLoading = tag.getBooleanOr("chunkLoading", true);
         this.isInvisibleToMobs = tag.getBooleanOr("isInvisibleToMobs", true);
-        this.respawnPos = tag.getLong("respawnPos").map(BlockPos::of).orElse(this.data.pos());
+        this.respawnPos = tag.getLong("respawnPos").map(BlockPos::of).orElse(BlockPos.containing(this.data.pos()));
         this.entity.setInvisible(this.isCreative);
     }
 
@@ -301,6 +324,7 @@ public class Npc {
 
     public void setCanPickupItems(boolean canPickupItems) {
         this.canPickupItems = canPickupItems;
+        this.npcManager.markDirty(this);
     }
 
     public boolean isCreative() {
@@ -310,6 +334,7 @@ public class Npc {
     public void setCreative(boolean isCreative) {
         this.isCreative = isCreative;
         this.entity.setInvisible(isCreative);
+        this.npcManager.markDirty(this);
     }
 
     public @Nullable BlockPos getRespawnPosition() {
@@ -318,6 +343,7 @@ public class Npc {
 
     public void setRespawnPosition(BlockPos respawnPos) {
         this.respawnPos = respawnPos;
+        this.npcManager.markDirty(this);
     }
 
     public boolean showDeathMessage() {
@@ -326,6 +352,7 @@ public class Npc {
 
     public void setShowDeathMessage(boolean showDeathMessage) {
         this.showDeathMessage = showDeathMessage;
+        this.npcManager.markDirty(this);
     }
 
     public boolean isChunkLoading() {
@@ -334,6 +361,7 @@ public class Npc {
 
     public void setChunkLoading(boolean chunkLoading) {
         this.chunkLoading = chunkLoading;
+        this.npcManager.markDirty(this);
     }
 
     public boolean hurt(DamageSource source, float amount) {
@@ -351,6 +379,7 @@ public class Npc {
 
     public void setInvisibleToMobs(boolean invisibleToMobs) {
         this.isInvisibleToMobs = invisibleToMobs;
+        this.npcManager.markDirty(this);
     }
 
     /* ==== INVENTORY & HANDS ==== */
@@ -898,5 +927,152 @@ public class Npc {
     public void whisper(ServerPlayer target, String text) {
         if (this.entity.isRemoved() || target == null) return;
         target.sendSystemMessage(Component.translatable("commands.message.display.incoming", this.entity.getDisplayName(), Component.literal(text).withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC)));
+    }
+
+    /* ==== BUILDER ==== */
+
+    public static class Builder {
+        private final NpcManager manager;
+        private String id;
+        private Component name;
+        private String skin;
+        private ServerLevel level;
+        private Vec3 pos;
+        private boolean canPickupItems = true;
+        private boolean isCreative = false;
+        private boolean chunkLoading = true;
+        private boolean invisibleToMobs = true;
+        private boolean showDeathMessage = true;
+        private CompoundTag additionalTags = new CompoundTag();
+
+        public Builder(@NotNull NpcManager manager) {
+            Preconditions.checkNotNull(manager, "manager");
+            this.manager = manager;
+        }
+
+        public Builder id(String id) {
+            this.id = id;
+            return this;
+        }
+
+        public Builder name(Component name) {
+            this.name = name;
+            return this;
+        }
+
+        public Builder skin(String skin) {
+            this.skin = skin;
+            return this;
+        }
+
+        public Builder level(ServerLevel level) {
+            this.level = level;
+            return this;
+        }
+
+        public Builder level(ResourceKey<Level> dimension) {
+            ServerLevel level = Automate.getServer().getLevel(dimension);
+            if (level == null) throw new IllegalArgumentException("Level " + dimension.toString() + " is not loaded on the server");
+
+            this.level = level;
+            return this;
+        }
+
+        public Builder pos(Vec3 pos) {
+            this.pos = pos;
+            return this;
+        }
+
+        public Builder pos(BlockPos pos) {
+            this.pos = new Vec3(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+            return this;
+        }
+
+        public Builder pos(double x, double y, double z) {
+            this.pos = new Vec3(x, y, z);
+            return this;
+        }
+
+        public Builder canPickupItems(boolean canPickupItems) {
+            this.canPickupItems = canPickupItems;
+            return this;
+        }
+
+        public Builder isCreative(boolean isCreative) {
+            this.isCreative = isCreative;
+            return this;
+        }
+
+        public Builder chunkLoading(boolean chunkLoading) {
+            this.chunkLoading = chunkLoading;
+            return this;
+        }
+
+        public Builder invisibleToMobs(boolean invisibleToMobs) {
+            this.invisibleToMobs = invisibleToMobs;
+            return this;
+        }
+
+        public Builder showDeathMessage(boolean showDeathMessage) {
+            this.showDeathMessage = showDeathMessage;
+            return this;
+        }
+
+        public Builder additionalTags(CompoundTag additionalTags) {
+            this.additionalTags = additionalTags;
+            return this;
+        }
+
+        public Npc build() {
+            Preconditions.checkNotNull(id, "NPC id must not be null");
+            Preconditions.checkArgument(ID_PATTERN.matcher(id).matches(), "NPC id must match pattern: " + ID_PATTERN.pattern());
+            Preconditions.checkArgument(!manager.exists(id), "NPC with id '" + id + "' already exists");
+            Preconditions.checkNotNull(pos, "NPC position must not be null");
+
+            CompoundTag tag = new CompoundTag();
+            if (additionalTags != null) tag.merge(additionalTags);
+            tag.putBoolean("CustomNameVisible", true);
+            tag.putBoolean("hide_description", true);
+            if (skin != null || name != null) tag.putString("profile", skin != null ? skin : name.getString());
+
+            if (level == null) level = Automate.getServer().overworld();
+
+            Mannequin entity;
+
+            manager.loadChunks(level, pos);
+
+            if (!Level.isInSpawnableBounds(BlockPos.containing(pos))) throw new NpcSpawnInvalidPositionException(id, pos);
+
+            tag.putString("id", BuiltInRegistries.ENTITY_TYPE.getKey(EntityTypes.MANNEQUIN).toString());
+
+            entity = (Mannequin) EntityType.loadEntityRecursive(
+                    tag,
+                    level,
+                    new EntitySpawnRequest(EntitySpawnReason.COMMAND, false),
+                    e -> {
+                        e.snapTo(pos.x(), pos.y(), pos.z(), e.getYRot(), e.getXRot());
+                        return e;
+                    }
+            );
+
+            if (entity == null) throw new NpcSpawnException(id);
+            if (!level.tryAddFreshEntityWithPassengers(entity)) throw new NpcSpawnDuplicateUuidException(id);
+
+            if (name != null) entity.setCustomName(name);
+            initEntityStats(entity);
+
+            Npc npc = new Npc(
+                    new NpcData(id, entity.getUUID(), name, level.dimension(), pos, new CompoundTag()),
+                    entity,
+                    canPickupItems,
+                    isCreative,
+                    chunkLoading,
+                    invisibleToMobs,
+                    showDeathMessage
+            );
+            manager.registerNpc(npc);
+
+            return npc;
+        }
     }
 }

@@ -9,9 +9,13 @@ import com.mojang.brigadier.exceptions.DynamicCommandExceptionType;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import it.lycoris.automate.Automate;
-import it.lycoris.automate.data.NpcData;
-import it.lycoris.automate.data.NpcSavedData;
 import it.lycoris.automate.npc.Npc;
+import it.lycoris.automate.npc.NpcManager;
+import it.lycoris.automate.npc.data.NpcData;
+import it.lycoris.automate.npc.data.NpcSavedData;
+import it.lycoris.automate.npc.exception.NpcSpawnDuplicateUuidException;
+import it.lycoris.automate.npc.exception.NpcSpawnException;
+import it.lycoris.automate.npc.exception.NpcSpawnInvalidPositionException;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -21,20 +25,16 @@ import net.minecraft.commands.arguments.CompoundTagArgument;
 import net.minecraft.commands.arguments.coordinates.Vec3Argument;
 import net.minecraft.commands.arguments.item.ItemArgument;
 import net.minecraft.commands.arguments.item.ItemInput;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.world.entity.*;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.decoration.Mannequin;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.Vec3;
 
@@ -96,52 +96,38 @@ public class NpcCommand {
 
     private static int createNpc(CommandContext<CommandSourceStack> ctx, boolean hasPos, boolean hasSkin, boolean hasTag) throws CommandSyntaxException {
         CommandSourceStack src = ctx.getSource();
+        NpcManager manager = Automate.getNpcManager();
 
         if (!hasPos && !src.isPlayer()) throw ERROR_CREATE_INVALID_POSITION.create();
 
         Component customName = ComponentArgument.getRawComponent(ctx, "name");
         String id = StringArgumentType.getString(ctx, "id").toLowerCase();
 
-        NpcSavedData savedData = NpcSavedData.get();
-        if (savedData.containsNpc(id)) throw ERROR_CREATE_DUPLICATE_ID.create(id);
-
-        CompoundTag tag = new CompoundTag();
-        if (hasTag) tag.merge(CompoundTagArgument.getCompoundTag(ctx, "tag"));
-        tag.putBoolean("CustomNameVisible", true);
-        tag.putBoolean("hide_description", true);
-        tag.putString("profile", hasSkin ? StringArgumentType.getString(ctx, "skin") : customName.getString());
+        if (manager.exists(id)) throw ERROR_CREATE_DUPLICATE_ID.create(id);
 
         ServerLevel level = src.getLevel();
         Vec3 pos = hasPos ? Vec3Argument.getVec3(ctx, "pos") : src.getPosition();
-        BlockPos blockPos = BlockPos.containing(pos);
+        String skin = hasSkin ? StringArgumentType.getString(ctx, "skin") : null;
+        CompoundTag additionalTags = hasTag ? CompoundTagArgument.getCompoundTag(ctx, "tag") : null;
 
-        Mannequin entity;
+        try {
+            Npc.Builder builder = new Npc.Builder(manager)
+                    .id(id)
+                    .name(customName)
+                    .level(level)
+                    .pos(pos);
 
-        if (!Level.isInSpawnableBounds(blockPos)) {
+            if (skin != null) builder.skin(skin);
+            if (additionalTags != null) builder.additionalTags(additionalTags);
+
+            builder.build();
+        } catch (NpcSpawnInvalidPositionException e) {
             throw ERROR_CREATE_INVALID_POSITION.create();
-        } else {
-            tag.putString("id", BuiltInRegistries.ENTITY_TYPE.getKey(EntityTypes.MANNEQUIN).toString());
-
-            entity = (Mannequin) EntityType.loadEntityRecursive(tag, level, new EntitySpawnRequest(EntitySpawnReason.COMMAND, false), (e) -> {
-                e.snapTo(pos.x, pos.y, pos.z, e.getYRot(), e.getXRot());
-                return e;
-            });
-
-            if (entity == null) {
-                throw ERROR_CREATE_FAILED.create();
-            } else {
-                if (!level.tryAddFreshEntityWithPassengers(entity)) throw ERROR_CREATE_DUPLICATE_UUID.create();
-            }
+        } catch (NpcSpawnDuplicateUuidException e) {
+            throw ERROR_CREATE_DUPLICATE_UUID.create();
+        } catch (NpcSpawnException e) {
+            throw ERROR_CREATE_FAILED.create();
         }
-
-        entity.setCustomName(customName);
-        Npc.initEntityStats(entity);
-
-        NpcData npcData = new NpcData(id, entity.getUUID(), customName.getString(), level.dimension(), blockPos, new CompoundTag());
-        savedData.addNpc(npcData);
-
-        Npc npc = new Npc(npcData, entity);
-        Automate.registerNpc(npc);
 
         src.sendSuccess(() -> Component.translatable("commands.npc.create.success", id), true);
         return 1;
@@ -150,26 +136,12 @@ public class NpcCommand {
     private static int removeNpc(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         CommandSourceStack src = ctx.getSource();
         String id = StringArgumentType.getString(ctx, "npc");
+        NpcManager manager = Automate.getNpcManager();
 
         NpcSavedData savedData = NpcSavedData.get();
-        NpcData npcData = savedData.getNpc(id).orElseThrow(() -> ERROR_NPC_NOT_FOUND.create(id));
+        if (!savedData.containsNpc(id)) throw ERROR_NPC_NOT_FOUND.create(id);
 
-        savedData.removeNpc(id);
-
-        Npc activeNpc = Automate.removeNpc(npcData.uuid());
-
-        ServerLevel level = src.getServer().getLevel(npcData.dimension());
-        if (level != null) {
-            if (activeNpc != null && activeNpc.entity() != null) {
-                activeNpc.entity().discard();
-            } else {
-                ChunkPos chunkPos = new ChunkPos(npcData.pos().getX() >> 4, npcData.pos().getZ() >> 4);
-                level.getChunk(chunkPos.x(), chunkPos.z(), ChunkStatus.FULL, true);
-
-                Entity entity = level.getEntity(npcData.uuid());
-                if (entity != null) entity.discard();
-            }
-        }
+        manager.destroyNpc(id);
 
         src.sendSuccess(() -> Component.translatable("commands.npc.remove.success", id), true);
         return 1;
@@ -178,22 +150,24 @@ public class NpcCommand {
     @SuppressWarnings("resource")
     private static int giveItem(CommandContext<CommandSourceStack> ctx, int count) throws CommandSyntaxException {
         CommandSourceStack src = ctx.getSource();
+        NpcManager manager = Automate.getNpcManager();
 
         String npcId = StringArgumentType.getString(ctx, "npc").toLowerCase();
         NpcSavedData savedData = NpcSavedData.get();
         NpcData npcData = savedData.getNpc(npcId).orElseThrow(() -> ERROR_NPC_NOT_FOUND.create(npcId));
-        Npc npc = Automate.getNpc(npcData.uuid());
+        Npc npc = manager.getNpc(npcData.uuid()).orElse(null);
 
         if (npc == null) {
             ServerLevel level = src.getServer().getLevel(npcData.dimension());
             if (level != null) {
-                ChunkPos chunkPos = new ChunkPos(npcData.pos().getX() >> 4, npcData.pos().getZ() >> 4);
-                level.getChunk(chunkPos.x(), chunkPos.z(), ChunkStatus.FULL, true);
+                int chunkX = ((int) npcData.pos().x()) >> 4;
+                int chunkZ = ((int) npcData.pos().z()) >> 4;
+                level.getChunk(chunkX, chunkZ, ChunkStatus.FULL, true);
 
                 Entity entity = level.getEntity(npcData.uuid());
                 if (entity instanceof Mannequin mannequin) {
                     npc = new Npc(npcData, mannequin);
-                    Automate.registerNpc(npc);
+                    manager.registerNpc(npc);
                 }
             }
         }

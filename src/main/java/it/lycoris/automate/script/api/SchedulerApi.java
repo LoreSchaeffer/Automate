@@ -9,6 +9,10 @@ import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
+/**
+ * API for scheduling synchronous and asynchronous tasks.
+ * Provides methods to run tasks after a delay or at a fixed rate.
+ */
 public class SchedulerApi {
     private static final Map<Integer, SyncTask> syncTasks = new ConcurrentHashMap<>();
     private static final AtomicInteger taskIdCounter = new AtomicInteger(0);
@@ -39,18 +43,40 @@ public class SchedulerApi {
         ServerLifecycleEvents.SERVER_STOPPING.register(_ -> cancelAllStatic());
     }
 
+    /**
+     * Schedules a task to run synchronously on the main server thread after a specified delay in ticks.
+     *
+     * @param delayTicks The delay in ticks before running the task.
+     * @param callback   The runnable task to execute.
+     * @return The unique ID of the scheduled task.
+     */
     public int runLater(int delayTicks, Runnable callback) {
         int id = taskIdCounter.incrementAndGet();
         syncTasks.put(id, new SyncTask(delayTicks, 0, callback));
         return id;
     }
 
+    /**
+     * Schedules a task to run synchronously on the main server thread repeatedly at a fixed rate in ticks.
+     *
+     * @param initialDelayTicks The initial delay in ticks before the first execution.
+     * @param periodTicks       The period in ticks between successive executions.
+     * @param callback          The runnable task to execute.
+     * @return The unique ID of the scheduled task.
+     */
     public int runAtFixedRate(int initialDelayTicks, int periodTicks, Runnable callback) {
         int id = taskIdCounter.incrementAndGet();
         syncTasks.put(id, new SyncTask(initialDelayTicks, periodTicks, callback));
         return id;
     }
 
+    /**
+     * Schedules a task to run asynchronously after a specified delay in milliseconds.
+     *
+     * @param delayMillis The delay in milliseconds before running the task.
+     * @param callback    The runnable task to execute.
+     * @return The unique ID of the scheduled task.
+     */
     public int runAsyncLater(long delayMillis, Runnable callback) {
         int id = taskIdCounter.incrementAndGet();
         ScheduledFuture<?> future = asyncExecutor.schedule(() -> executeAsync(id, callback), delayMillis, TimeUnit.MILLISECONDS);
@@ -58,6 +84,14 @@ public class SchedulerApi {
         return id;
     }
 
+    /**
+     * Schedules a task to run asynchronously repeatedly at a fixed rate in milliseconds.
+     *
+     * @param initialDelayMillis The initial delay in milliseconds before the first execution.
+     * @param periodMillis       The period in milliseconds between successive executions.
+     * @param callback           The runnable task to execute.
+     * @return The unique ID of the scheduled task.
+     */
     public int runAsyncAtFixedRate(long initialDelayMillis, long periodMillis, Runnable callback) {
         int id = taskIdCounter.incrementAndGet();
         ScheduledFuture<?> future = asyncExecutor.scheduleAtFixedRate(() -> executeAsync(id, callback), initialDelayMillis, periodMillis, TimeUnit.MILLISECONDS);
@@ -73,6 +107,12 @@ public class SchedulerApi {
         }
     }
 
+    /**
+     * Cancels a scheduled task by its ID.
+     *
+     * @param id The ID of the task to cancel.
+     * @return true if the task was successfully cancelled, false if it was not found or already completed.
+     */
     public boolean cancelTask(int id) {
         boolean removedSync = syncTasks.remove(id) != null;
 
@@ -87,6 +127,9 @@ public class SchedulerApi {
         return removedSync || removedAsync;
     }
 
+    /**
+     * Cancels all scheduled tasks, both synchronous and asynchronous.
+     */
     public void cancelAll() {
         cancelAllStatic();
     }

@@ -19,7 +19,7 @@ public abstract class EntityMixin {
     @SuppressWarnings("resource")
     private void automate$getNpcDimensionChangingDelay(CallbackInfoReturnable<Integer> cir) {
         if ((Object) this instanceof Mannequin mannequin) {
-            Npc npc = Automate.getNpc(mannequin.getUUID());
+            Npc npc = Automate.getNpcManager().getNpc(mannequin.getUUID()).orElse(null);
 
             if (npc != null) {
                 Level level = npc.level();

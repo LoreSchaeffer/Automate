@@ -1,27 +1,31 @@
-package it.lycoris.automate.data;
+package it.lycoris.automate.npc.data;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import it.lycoris.automate.Automate;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.level.saveddata.SavedDataType;
+import net.minecraft.world.phys.Vec3;
 
-import java.util.*;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class NpcSavedData extends SavedData {
     private static final Codec<NpcData> NPC_ENTRY_CODEC = RecordCodecBuilder.create(instance -> instance.group(
             Codec.STRING.fieldOf("id").forGetter(NpcData::id),
             UUIDUtil.CODEC.fieldOf("uuid").forGetter(NpcData::uuid),
-            Codec.STRING.fieldOf("name").forGetter(NpcData::name),
+            ComponentSerialization.CODEC.fieldOf("name").forGetter(NpcData::name),
             Level.RESOURCE_KEY_CODEC.fieldOf("dimension").forGetter(NpcData::dimension),
-            BlockPos.CODEC.fieldOf("pos").forGetter(NpcData::pos),
+            Vec3.CODEC.fieldOf("pos").forGetter(NpcData::pos),
             CompoundTag.CODEC.optionalFieldOf("npcData", new CompoundTag()).forGetter(NpcData::data)
     ).apply(instance, NpcData::new));
     private static final Codec<NpcSavedData> CODEC = NPC_ENTRY_CODEC.listOf().xmap(
@@ -53,48 +57,31 @@ public class NpcSavedData extends SavedData {
         return Automate.getServer().overworld().getDataStorage().computeIfAbsent(TYPE);
     }
 
-    public void addNpc(NpcData npcData) {
-        npcs.put(npcData.id(), npcData);
-        setDirty();
+    public Map<String, NpcData> getNpcs() {
+        return this.npcs;
     }
 
-    public void updateNpcData(String id, CompoundTag newData) {
-        NpcData old = npcs.get(id);
-        if (old == null) return;
-
-        npcs.put(id, new NpcData(old.id(), old.uuid(), old.name(), old.dimension(), old.pos(), newData));
-        setDirty();
+    public void put(NpcData data) {
+        this.npcs.put(data.id(), data);
+        this.setDirty();
     }
 
-    public void removeNpc(String id) {
-        npcs.remove(id);
-        setDirty();
-    }
-
-    public void removeNpcByUUID(UUID uuid) {
-        npcs.values().removeIf(entry -> entry.uuid().equals(uuid));
-        setDirty();
-    }
-
-    public Optional<NpcData> getNpc(String id) {
-        return Optional.ofNullable(npcs.get(id));
-    }
-
-    public Optional<NpcData> getNpcByUUID(UUID uuid) {
-        return npcs.values().stream()
-                .filter(entry -> entry.uuid().equals(uuid))
-                .findFirst();
+    public void remove(String id) {
+        this.npcs.remove(id);
+        this.setDirty();
     }
 
     public boolean containsNpc(String id) {
-        return npcs.containsKey(id);
+        return this.npcs.containsKey(id);
     }
 
-    public boolean containsNpcByUUID(UUID uuid) {
-        return npcs.values().stream().anyMatch(entry -> entry.uuid().equals(uuid));
+    public Optional<NpcData> getNpc(String id) {
+        return Optional.ofNullable(this.npcs.get(id));
     }
 
-    public Map<String, NpcData> getNpcs() {
-        return Collections.unmodifiableMap(npcs);
+    public Optional<NpcData> findByUuid(UUID uuid) {
+        return this.npcs.values().stream()
+                .filter(data -> data.uuid().equals(uuid))
+                .findFirst();
     }
 }
