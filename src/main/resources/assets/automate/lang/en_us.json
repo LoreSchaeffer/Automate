@@ -16,6 +16,34 @@
   "commands.ascript.reload.single.success": "Script '%s' reloaded successfully",
   "commands.ascript.reload.single.failed": "Failed to reload script '%s'. Check console for errors",
 
+  "text.config.automate.title": "Automate",
+  "text.config.automate.section.scriptSettings": "Script Settings",
+  "text.config.automate.section.npcSettings": "NPC Settings",
+
   "text.config.automate.option.scriptDataContextIsolation": "Script Data Context Isolation",
-  "text.config.automate.option.scriptDataContextIsolation.tooltip": "Enabled: Scripts can only access files in their own directory.\nDisabled: Scripts can access all script directories."
+  "text.config.automate.option.scriptDataContextIsolation.tooltip": "Enabled: Scripts can only access files in their own directory.\nDisabled: Scripts can access all script directories.",
+
+  "text.config.automate.category.npcDefSettings": "NPCs Default Settings",
+  "text.config.automate.option.npcDefSettings.canPickupItems": "NPCs pickup items from ground",
+  "text.config.automate.option.npcDefSettings.canPickupItems.tooltip": "Enabled: NPCs will pick up items from the ground by default.\\nDisabled: NPCs will not pick up items by default.",
+  "text.config.automate.option.npcDefSettings.isCreative": "NPCs are in creative mode",
+  "text.config.automate.option.npcDefSettings.isCreative.tooltip": "Enabled: NPCs will be in creative mode by default.\\nDisabled: NPCs will be in survival mode by default.",
+  "text.config.automate.option.npcDefSettings.chunkLoading": "NPCs chunk loading",
+  "text.config.automate.option.npcDefSettings.chunkLoading.tooltip": "Enabled: NPCs will keep chunks loaded like players by default.\\nDisabled: NPCs will not keep chunks loaded by default.",
+  "text.config.automate.option.npcDefSettings.invisibleToMobs": "NPCs are invisible to mobs",
+  "text.config.automate.option.npcDefSettings.invisibleToMobs.tooltip": "Enabled: NPCs will be invisible to mobs by default.\\nDisabled: NPCs will be visible to mobs by default.",
+  "text.config.automate.option.npcDefSettings.showDeathMessage": "NPCs show death message",
+  "text.config.automate.option.npcDefSettings.showDeathMessage.tooltip": "Enabled: NPCs will show death messages like players by default.\\nDisabled: NPCs will not show death messages by default.",
+
+  "text.config.automate.category.npcSettings": "NPC Settings",
+  "text.config.automate.option.npcSettings.canPickupItems": "NPCs pickup items from ground",
+  "text.config.automate.option.npcSettings.canPickupItems.tooltip": "Enabled: Allows NPCs to be configured to pick up items.\\nDisabled: NPCs cannot pick up items.",
+  "text.config.automate.option.npcSettings.isCreative": "NPCs are in creative mode",
+  "text.config.automate.option.npcSettings.isCreative.tooltip": "Enabled: Allows NPCs to be configured to use creative mode.\\nDisabled: NPCs cannot use creative mode.",
+  "text.config.automate.option.npcSettings.chunkLoading": "NPCs chunk loading",
+  "text.config.automate.option.npcSettings.chunkLoading.tooltip": "Enabled: Allows NPCs to be configured to keep chunks loaded.\\nDisabled: NPCs cannot keep chunks loaded.",
+  "text.config.automate.option.npcSettings.invisibleToMobs": "NPCs are invisible to mobs",
+  "text.config.automate.option.npcSettings.invisibleToMobs.tooltip": "Enabled: Allows NPCs to be configured to be invisible to mobs.\\nDisabled: NPCs cannot be invisible to mobs.",
+  "text.config.automate.option.npcSettings.showDeathMessage": "NPCs show death message",
+  "text.config.automate.option.npcSettings.showDeathMessage.tooltip": "Enabled: Allows NPCs to be configured to show death messages.\\nDisabled: NPCs cannot show death messages."
 }

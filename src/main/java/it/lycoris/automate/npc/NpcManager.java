@@ -33,6 +33,28 @@ public class NpcManager {
     private static final Logger LOG = LoggerFactory.getLogger(NpcManager.class);
     private static final Map<UUID, Npc> ACTIVE_NPCS = new ConcurrentHashMap<>();
 
+    public NpcManager() {
+        Automate.registerConfigObserver(Automate.CONFIG.keys.npcSettings_canPickupItems, Boolean.class, newValue -> {
+            if (!newValue) this.getNpcs().forEach(npc -> npc.setCanPickupItems(false));
+        });
+
+        Automate.registerConfigObserver(Automate.CONFIG.keys.npcSettings_isCreative, Boolean.class, newValue -> {
+            if (!newValue) this.getNpcs().forEach(npc -> npc.setCreative(false));
+        });
+
+        Automate.registerConfigObserver(Automate.CONFIG.keys.npcSettings_chunkLoading, Boolean.class, newValue -> {
+            if (!newValue) this.getNpcs().forEach(npc -> npc.setChunkLoading(false));
+        });
+
+        Automate.registerConfigObserver(Automate.CONFIG.keys.npcSettings_invisibleToMobs, Boolean.class, newValue -> {
+            if (!newValue) this.getNpcs().forEach(npc -> npc.setInvisibleToMobs(false));
+        });
+
+        Automate.registerConfigObserver(Automate.CONFIG.keys.npcSettings_showDeathMessage, Boolean.class, newValue -> {
+            if (!newValue) this.getNpcs().forEach(npc -> npc.setShowDeathMessage(false));
+        });
+    }
+
     public void load() {
         NpcSavedData savedData = NpcSavedData.get();
         MinecraftServer server = Automate.getServer();

@@ -2,6 +2,7 @@ package it.lycoris.automate.npc;
 
 import com.google.common.base.Preconditions;
 import it.lycoris.automate.Automate;
+import it.lycoris.automate.config.AutomateConfig;
 import it.lycoris.automate.npc.data.NpcData;
 import it.lycoris.automate.npc.exception.NpcSpawnDuplicateUuidException;
 import it.lycoris.automate.npc.exception.NpcSpawnException;
@@ -323,6 +324,8 @@ public class Npc {
     }
 
     public void setCanPickupItems(boolean canPickupItems) {
+        if (!Automate.CONFIG.npcSettings.canPickupItems()) canPickupItems = false;
+
         this.canPickupItems = canPickupItems;
         this.npcManager.markDirty(this);
     }
@@ -332,6 +335,8 @@ public class Npc {
     }
 
     public void setCreative(boolean isCreative) {
+        if (!Automate.CONFIG.npcSettings.isCreative()) isCreative = false;
+
         this.isCreative = isCreative;
         this.entity.setInvisible(isCreative);
         this.npcManager.markDirty(this);
@@ -351,6 +356,8 @@ public class Npc {
     }
 
     public void setShowDeathMessage(boolean showDeathMessage) {
+        if (!Automate.CONFIG.npcSettings.showDeathMessage()) showDeathMessage = false;
+
         this.showDeathMessage = showDeathMessage;
         this.npcManager.markDirty(this);
     }
@@ -360,6 +367,8 @@ public class Npc {
     }
 
     public void setChunkLoading(boolean chunkLoading) {
+        if (!Automate.CONFIG.npcSettings.chunkLoading()) chunkLoading = false;
+
         this.chunkLoading = chunkLoading;
         this.npcManager.markDirty(this);
     }
@@ -378,6 +387,8 @@ public class Npc {
     }
 
     public void setInvisibleToMobs(boolean invisibleToMobs) {
+        if (!Automate.CONFIG.npcSettings.invisibleToMobs()) invisibleToMobs = false;
+
         this.isInvisibleToMobs = invisibleToMobs;
         this.npcManager.markDirty(this);
     }
@@ -933,16 +944,17 @@ public class Npc {
 
     public static class Builder {
         private final NpcManager manager;
+        private final AutomateConfig config = Automate.CONFIG;
         private String id;
         private Component name;
         private String skin;
         private ServerLevel level;
         private Vec3 pos;
-        private boolean canPickupItems = true;
-        private boolean isCreative = false;
-        private boolean chunkLoading = true;
-        private boolean invisibleToMobs = true;
-        private boolean showDeathMessage = true;
+        private boolean canPickupItems = config.npcDefSettings.canPickupItems();
+        private boolean isCreative = config.npcDefSettings.isCreative();
+        private boolean chunkLoading = config.npcDefSettings.chunkLoading();
+        private boolean invisibleToMobs = config.npcDefSettings.invisibleToMobs();
+        private boolean showDeathMessage = config.npcDefSettings.showDeathMessage();
         private CompoundTag additionalTags = new CompoundTag();
 
         public Builder(@NotNull NpcManager manager) {
@@ -1028,6 +1040,12 @@ public class Npc {
             Preconditions.checkArgument(ID_PATTERN.matcher(id).matches(), "NPC id must match pattern: " + ID_PATTERN.pattern());
             Preconditions.checkArgument(!manager.exists(id), "NPC with id '" + id + "' already exists");
             Preconditions.checkNotNull(pos, "NPC position must not be null");
+
+            if (!config.npcSettings.canPickupItems()) this.canPickupItems = false;
+            if (!config.npcSettings.isCreative()) this.isCreative = false;
+            if (!config.npcSettings.chunkLoading()) this.chunkLoading = false;
+            if (!config.npcSettings.invisibleToMobs()) this.invisibleToMobs = false;
+            if (!config.npcSettings.showDeathMessage()) this.showDeathMessage = false;
 
             CompoundTag tag = new CompoundTag();
             if (additionalTags != null) tag.merge(additionalTags);
